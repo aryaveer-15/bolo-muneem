@@ -1,0 +1,1004 @@
+import {
+  ChatActionButton,
+  ChatMessage,
+  Customer,
+  LedgerEntry,
+  NluResult,
+  PendingFlow,
+} from '../types';
+import {
+  applyEntry,
+  createCustomerRecord,
+  getCustomerHistory,
+  getLatestEntry,
+  getOverdueCustomers,
+  undoEntry,
+} from './ledgerStore';
+import { matchCustomer } from '../utils/fuzzyMatch';
+
+export interface EngineState {
+  customers: Customer[];
+  entries: LedgerEntry[];
+  pending: PendingFlow | null;
+  failureCount: number;
+}
+
+export interface EngineOutput {
+  nextState: EngineState;
+  botMessages: ChatMessage[];
+  autoSpeakText: string | null;
+  openFallbackPicker: boolean;
+  fallbackCustomerId?: string;
+  fallbackMode?: 'credit' | 'payment';
+  fallbackBannerHi?: string;
+  fallbackBannerRoman?: string;
+  queuedSecondPartToRun?: string | null;
+}
+
+function makeMsgId(): string {
+  return `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function nowTimeIso(): string {
+  return new Date().toISOString();
+}
+
+export function formatRupees(n: number): string {
+  return Math.round(n).toLocaleString('en-IN');
+}
+
+export const EXAMPLE_CHIPS: ChatActionButton[] = [
+  {
+    id: 'ex-1',
+    labelHi: 'शर्मा जी ने डेढ़ सौ का सामान लिया, 50 दिए',
+    labelRoman: 'Sharma ji ne dedh sau ka saaman liya, 50 diye',
+    variant: 'chip',
+    payload: {
+      type: 'run_example',
+      value: 'Sharma ji ne dedh sau ka saaman liya, 50 diye',
+    },
+  },
+  {
+    id: 'ex-2',
+    labelHi: 'शर्मा जी का कितना बाकी है?',
+    labelRoman: 'Sharma ji ka kitna baaki hai?',
+    variant: 'chip',
+    payload: {
+      type: 'run_example',
+      value: 'Sharma ji ka kitna baaki hai?',
+    },
+  },
+  {
+    id: 'ex-3',
+    labelHi: 'कौन-कौन 30 दिन से ज्यादा बाकी है?',
+    labelRoman: 'Kaun kaun 30 din se zyada baaki hai?',
+    variant: 'chip',
+    payload: {
+      type: 'run_example',
+      value: 'Kaun kaun 30 din se zyada baaki hai?',
+    },
+  },
+];
+
+function buildYesNoActions(
+  confirmType: ChatActionButton['payload']['type'],
+  confirmHi = 'हाँ',
+  confirmRoman = 'Haan',
+): ChatActionButton[] {
+  return [
+    {
+      id: `yes-${Date.now()}`,
+      labelHi: confirmHi,
+      labelRoman: confirmRoman,
+      variant: 'confirm',
+      payload: { type: confirmType },
+    },
+    {
+      id: `no-${Date.now()}`,
+      labelHi: 'नहीं',
+      labelRoman: 'Nahi',
+      variant: 'cancel',
+      payload: { type: 'cancel_pending' },
+    },
+  ];
+}
+
+function maybePromptSecondPart(
+  secondPart: string | null | undefined,
+): { pending: PendingFlow | null; msg: ChatMessage | null; speak: string | null } {
+  if (!secondPart || !secondPart.trim()) {
+    return { pending: null, msg: null, speak: null };
+  }
+  const clean = secondPart.trim();
+  const msg: ChatMessage = {
+    id: makeMsgId(),
+    sender: 'bot',
+    textHi: `दूसरी बात: "${clean}" — इसे भी करें?`,
+    textRoman: `Doosri baat: "${clean}" — ise bhi karein?`,
+    timestamp: nowTimeIso(),
+    speakText: `दूसरी बात: ${clean}, इसे भी करें?`,
+    actions: buildYesNoActions('run_second_intent', 'हाँ, करें', 'Haan, karein'),
+  };
+  return {
+    pending: { kind: 'confirm_second_intent', secondTranscript: clean },
+    msg,
+    speak: msg.speakText ?? null,
+  };
+}
+
+function buildPickAmountPrompt(
+  customer: Customer,
+  mode: 'credit' | 'payment',
+  candidates: [number, number] | null | undefined,
+  secondPart: string | null,
+  state: EngineState,
+): EngineOutput {
+  const [a, b] = candidates ?? [275, 345];
+  const msg: ChatMessage = {
+    id: makeMsgId(),
+    sender: 'bot',
+    textHi: `कितने रुपये? ${a} या ${b}?`,
+    textRoman: `Kitne rupaye? ${a} ya ${b}?`,
+    timestamp: nowTimeIso(),
+    showInlineNumpad: true,
+    actions: [
+      {
+        id: `amt-${a}-${Date.now()}`,
+        labelHi: `₹${formatRupees(a)}`,
+        labelRoman: `${a} rupaye`,
+        variant: 'choice',
+        payload: { type: 'pick_amount', value: String(a) },
+      },
+      {
+        id: `amt-${b}-${Date.now()}`,
+        labelHi: `₹${formatRupees(b)}`,
+        labelRoman: `${b} rupaye`,
+        variant: 'choice',
+        payload: { type: 'pick_amount', value: String(b) },
+      },
+    ],
+  };
+  msg.speakText = `कितने रुपये? ${a} या ${b}?`;
+  return {
+    nextState: {
+      ...state,
+      failureCount: 0,
+      pending: {
+        kind: 'pick_amount',
+        customerId: customer.id,
+        customerName: customer.name,
+        customerNameHi: customer.nameHi,
+        mode,
+        secondPart,
+      },
+    },
+    botMessages: [msg],
+    autoSpeakText: msg.speakText,
+    openFallbackPicker: false,
+  };
+}
+
+function buildSanityFailureOutput(
+  customer: Customer,
+  mode: 'credit' | 'payment',
+  state: EngineState,
+): EngineOutput {
+  const msg: ChatMessage = {
+    id: makeMsgId(),
+    sender: 'bot',
+    textHi: 'यह सही नहीं लग रहा, दोबारा बताएँ।',
+    textRoman: 'Yeh sahi nahi lag raha, dobara batayein.',
+    timestamp: nowTimeIso(),
+    speakText: 'यह सही नहीं लग रहा, दोबारा बताएँ।',
+  };
+  return {
+    nextState: {
+      ...state,
+      pending: null,
+    },
+    botMessages: [msg],
+    autoSpeakText: msg.speakText ?? null,
+    openFallbackPicker: true,
+    fallbackCustomerId: customer.id,
+    fallbackMode: mode,
+    fallbackBannerHi: 'यह सही नहीं लग रहा, दोबारा बताएँ।',
+    fallbackBannerRoman: 'Yeh sahi nahi lag raha, dobara batayein.',
+  };
+}
+
+function buildConfirmationForCustomer(
+  customer: Customer,
+  nlu: NluResult,
+  state: EngineState,
+): EngineOutput {
+  const secondPart = nlu.secondPart ?? null;
+
+  if (nlu.intent === 'record_entry') {
+    if (nlu.amount === null || nlu.amount <= 0) {
+      return buildPickAmountPrompt(
+        customer,
+        'credit',
+        nlu.timeAmountCandidates,
+        secondPart,
+        state,
+      );
+    }
+
+    const goods = nlu.amount;
+    const paid = nlu.paid ?? 0;
+    const projectedBalance = customer.balance + goods - paid;
+
+    // Sanity checks before confirmation: amount < 10, paid > goods, or negative balance
+    if (goods < 10 || paid > goods || projectedBalance < 0) {
+      return buildSanityFailureOutput(customer, 'credit', state);
+    }
+
+    const net = goods - paid;
+    const msg: ChatMessage = {
+      id: makeMsgId(),
+      sender: 'bot',
+      textHi: `${customer.nameHi}: ${formatRupees(goods)} का सामान, ${formatRupees(
+        paid,
+      )} दिए। ${formatRupees(net)} बाकी। सही है?`,
+      textRoman: `${customer.name}: ${goods} ka saaman, ${paid} diye. ${net} baaki. Sahi hai?`,
+      timestamp: nowTimeIso(),
+      actions: buildYesNoActions('confirm_pending'),
+    };
+    msg.speakText = msg.textHi;
+
+    return {
+      nextState: {
+        ...state,
+        failureCount: 0,
+        pending: {
+          kind: 'confirm_entry',
+          customerId: customer.id,
+          customerName: customer.name,
+          customerNameHi: customer.nameHi,
+          goodsAmount: goods,
+          paidAmount: paid,
+          secondPart,
+        },
+      },
+      botMessages: [msg],
+      autoSpeakText: msg.textHi,
+      openFallbackPicker: false,
+    };
+  }
+
+  if (nlu.intent === 'payment_received') {
+    const paid = nlu.paid ?? nlu.amount ?? 0;
+    if (paid <= 0) {
+      return buildPickAmountPrompt(
+        customer,
+        'payment',
+        nlu.timeAmountCandidates,
+        secondPart,
+        state,
+      );
+    }
+
+    const projected = customer.balance - paid;
+
+    // Sanity checks before confirmation: amount < 10 or negative balance
+    if (paid < 10 || projected < 0) {
+      return buildSanityFailureOutput(customer, 'payment', state);
+    }
+
+    const msg: ChatMessage = {
+      id: makeMsgId(),
+      sender: 'bot',
+      textHi: `${customer.nameHi} ने ${formatRupees(paid)} रुपये वापस दिए। नया बाकी: ${formatRupees(
+        projected,
+      )} रुपये। सही है?`,
+      textRoman: `${customer.name} ne ${paid} rupaye wapas diye. Naya baaki: ${projected}. Sahi hai?`,
+      timestamp: nowTimeIso(),
+      actions: buildYesNoActions('confirm_pending'),
+    };
+    msg.speakText = msg.textHi;
+
+    return {
+      nextState: {
+        ...state,
+        failureCount: 0,
+        pending: {
+          kind: 'confirm_payment',
+          customerId: customer.id,
+          customerName: customer.name,
+          customerNameHi: customer.nameHi,
+          paidAmount: paid,
+          secondPart,
+        },
+      },
+      botMessages: [msg],
+      autoSpeakText: msg.textHi,
+      openFallbackPicker: false,
+    };
+  }
+
+  if (nlu.intent === 'ask_balance') {
+    const bal = customer.balance;
+    const balHi =
+      bal > 0
+        ? `${customer.nameHi} का ${formatRupees(bal)} रुपये बाकी है।`
+        : bal === 0
+          ? `${customer.nameHi} का कोई बाकी नहीं है (0 रुपये)।`
+          : `${customer.nameHi} के ${formatRupees(Math.abs(bal))} रुपये जमा हैं।`;
+    const balRoman =
+      bal > 0
+        ? `${customer.name} ka ${bal} rupaye baaki hai.`
+        : bal === 0
+          ? `${customer.name} ka koi baaki nahi hai (0 rupaye).`
+          : `${customer.name} ke ${Math.abs(bal)} rupaye jama hain.`;
+
+    const balMsg: ChatMessage = {
+      id: makeMsgId(),
+      sender: 'bot',
+      textHi: balHi,
+      textRoman: balRoman,
+      timestamp: nowTimeIso(),
+      isPrivateBalance: true,
+      speakText: balHi,
+    };
+
+    const second = maybePromptSecondPart(secondPart);
+    const messages = second.msg ? [balMsg, second.msg] : [balMsg];
+
+    return {
+      nextState: {
+        ...state,
+        failureCount: 0,
+        pending: second.pending,
+      },
+      botMessages: messages,
+      // Balance itself is NEVER auto-spoken (privacy at counter), only second prompt if any
+      autoSpeakText: second.speak,
+      openFallbackPicker: false,
+    };
+  }
+
+  if (nlu.intent === 'history') {
+    const limit = nlu.count ?? 5;
+    const items = getCustomerHistory(state.entries, customer.id, limit);
+    const histMsg: ChatMessage =
+      items.length > 0
+        ? {
+            id: makeMsgId(),
+            sender: 'bot',
+            textHi: `${customer.nameHi} की पिछली ${items.length} एंट्री:`,
+            textRoman: `${customer.name} ki pichhli ${items.length} entries:`,
+            timestamp: nowTimeIso(),
+            historyItems: items,
+            speakText: `${customer.nameHi} की पिछली ${items.length} एंट्री दिखा दी हैं। अभी कुल बाकी ${formatRupees(
+              customer.balance,
+            )} रुपये है।`,
+          }
+        : {
+            id: makeMsgId(),
+            sender: 'bot',
+            textHi: `${customer.nameHi} की अभी कोई एंट्री नहीं है।`,
+            textRoman: `${customer.name} ki abhi koi entry nahi hai.`,
+            timestamp: nowTimeIso(),
+            speakText: `${customer.nameHi} की अभी कोई एंट्री नहीं है।`,
+          };
+
+    const second = maybePromptSecondPart(secondPart);
+    const messages = second.msg ? [histMsg, second.msg] : [histMsg];
+    return {
+      nextState: {
+        ...state,
+        failureCount: 0,
+        pending: second.pending,
+      },
+      botMessages: messages,
+      autoSpeakText: second.speak ?? histMsg.speakText ?? null,
+      openFallbackPicker: false,
+    };
+  }
+
+  // Fallback
+  const msg: ChatMessage = {
+    id: makeMsgId(),
+    sender: 'bot',
+    textHi: 'समझ नहीं आया। आप बोल सकते हैं:',
+    textRoman: 'Samajh nahi aaya. Aap bol sakte hain:',
+    timestamp: nowTimeIso(),
+    actions: EXAMPLE_CHIPS,
+    speakText: 'समझ नहीं आया। आप नीचे दिए उदाहरण बोल सकते हैं।',
+  };
+  return {
+    nextState: { ...state, pending: null },
+    botMessages: [msg],
+    autoSpeakText: msg.speakText ?? null,
+    openFallbackPicker: false,
+  };
+}
+
+export function processNluResult(nlu: NluResult, state: EngineState): EngineOutput {
+  // Handle spoken "Haan" / "Nahi" when a confirmation is active
+  if (state.pending && nlu.intent === 'confirm_yes') {
+    return handleAction(
+      state.pending.kind === 'confirm_large_amount'
+        ? { type: 'confirm_large_amount' }
+        : state.pending.kind === 'confirm_new_customer'
+          ? { type: 'confirm_new_customer' }
+          : state.pending.kind === 'confirm_second_intent'
+            ? { type: 'run_second_intent' }
+            : { type: 'confirm_pending' },
+      state,
+    );
+  }
+  if (state.pending && nlu.intent === 'confirm_no') {
+    return handleAction({ type: 'cancel_pending' }, state);
+  }
+
+  // If waiting on "Kitne rupaye? 275 ya 345?" and user spoke/typed a number directly
+  if (
+    state.pending?.kind === 'pick_amount' &&
+    nlu.confidence >= 0.6 &&
+    nlu.amount !== null &&
+    nlu.amount > 0 &&
+    !nlu.customer
+  ) {
+    return handleAction({ type: 'pick_amount', value: String(nlu.amount) }, state);
+  }
+
+  // Low confidence check (< 0.6)
+  if (nlu.confidence < 0.6) {
+    const nextFailures = state.failureCount + 1;
+    const openPicker = nextFailures >= 2;
+    const msg: ChatMessage = {
+      id: makeMsgId(),
+      sender: 'bot',
+      textHi: openPicker
+        ? 'आवाज़ साफ़ नहीं आई। नीचे से नाम और रकम चुनें।'
+        : 'आवाज़ साफ़ नहीं आई, दोबारा बोलें।',
+      textRoman: openPicker
+        ? 'Awaaz saaf nahi aayi. Neeche se naam aur rakam chunein.'
+        : 'Awaaz saaf nahi aayi, dobara bolein.',
+      timestamp: nowTimeIso(),
+      speakText: 'आवाज़ साफ़ नहीं आई, दोबारा बोलें।',
+    };
+    return {
+      nextState: { ...state, failureCount: nextFailures },
+      botMessages: [msg],
+      autoSpeakText: msg.speakText ?? null,
+      openFallbackPicker: openPicker,
+    };
+  }
+
+  if (nlu.intent === 'unknown') {
+    const msg: ChatMessage = {
+      id: makeMsgId(),
+      sender: 'bot',
+      textHi: 'समझ नहीं आया। आप बोल सकते हैं:',
+      textRoman: 'Samajh nahi aaya. Aap bol sakte hain:',
+      timestamp: nowTimeIso(),
+      actions: EXAMPLE_CHIPS,
+      speakText: 'समझ नहीं आया। आप नीचे दिए उदाहरण बोल सकते हैं।',
+    };
+    return {
+      nextState: { ...state, pending: null },
+      botMessages: [msg],
+      autoSpeakText: msg.speakText ?? null,
+      openFallbackPicker: false,
+    };
+  }
+
+  // Overdue list doesn't need a customer name
+  if (nlu.intent === 'overdue_list') {
+    const minDays = nlu.days ?? 30;
+    const items = getOverdueCustomers(state.customers, minDays);
+    const overdueMsg: ChatMessage =
+      items.length > 0
+        ? {
+            id: makeMsgId(),
+            sender: 'bot',
+            textHi: `${minDays} दिन से ज़्यादा बाकी वाले ग्राहक (${items.length}):`,
+            textRoman: `${minDays} din se zyada baaki wale grahak (${items.length}):`,
+            timestamp: nowTimeIso(),
+            overdueItems: items,
+            speakText: `${minDays} दिन से ज्यादा बाकी वाले ${items.length} ग्राहक हैं: ${items
+              .map((i) => `${i.nameHi} के ${i.amount} रुपये`)
+              .join(', ')}।`,
+          }
+        : {
+            id: makeMsgId(),
+            sender: 'bot',
+            textHi: `${minDays} दिन से ज़्यादा कोई उधार बाकी नहीं है।`,
+            textRoman: `${minDays} din se zyada koi udhaar baaki nahi hai.`,
+            timestamp: nowTimeIso(),
+            speakText: `${minDays} दिन से ज्यादा कोई उधार बाकी नहीं है।`,
+          };
+
+    const second = maybePromptSecondPart(nlu.secondPart);
+    const messages = second.msg ? [overdueMsg, second.msg] : [overdueMsg];
+    return {
+      nextState: { ...state, failureCount: 0, pending: second.pending },
+      botMessages: messages,
+      autoSpeakText: second.speak ?? overdueMsg.speakText ?? null,
+      openFallbackPicker: false,
+    };
+  }
+
+  // Undo last entry
+  if (nlu.intent === 'undo') {
+    let targetEntry = getLatestEntry(state.entries);
+    if (nlu.customer) {
+      const m = matchCustomer(nlu.customer, state.customers);
+      if (m.status === 'exact') {
+        const custEntries = getCustomerHistory(state.entries, m.customer.id, 1);
+        targetEntry = custEntries[0] ?? null;
+      }
+    }
+
+    if (!targetEntry) {
+      const msg: ChatMessage = {
+        id: makeMsgId(),
+        sender: 'bot',
+        textHi: 'हटाने के लिए कोई पिछली एंट्री नहीं मिली।',
+        textRoman: 'Hatane ke liye koi pichhli entry nahi mili.',
+        timestamp: nowTimeIso(),
+        speakText: 'हटाने के लिए कोई पिछली एंट्री नहीं मिली।',
+      };
+      return {
+        nextState: { ...state, pending: null },
+        botMessages: [msg],
+        autoSpeakText: msg.speakText ?? null,
+        openFallbackPicker: false,
+      };
+    }
+
+    const cust = state.customers.find((c) => c.id === targetEntry.customerId);
+    const custName = cust?.name ?? targetEntry.customerName;
+    const custNameHi = cust?.nameHi ?? targetEntry.customerName;
+    const dispAmt =
+      targetEntry.goodsAmount > 0 ? targetEntry.goodsAmount : targetEntry.paidAmount;
+
+    const msg: ChatMessage = {
+      id: makeMsgId(),
+      sender: 'bot',
+      textHi: `${custNameHi} की आखिरी एंट्री (${formatRupees(dispAmt)}) हटा दें?`,
+      textRoman: `${custName} ki aakhri entry (${dispAmt}) hata dein?`,
+      timestamp: nowTimeIso(),
+      actions: buildYesNoActions('confirm_pending'),
+    };
+    msg.speakText = msg.textHi;
+
+    return {
+      nextState: {
+        ...state,
+        failureCount: 0,
+        pending: {
+          kind: 'confirm_undo',
+          entryId: targetEntry.id,
+          customerId: targetEntry.customerId,
+          customerName: custName,
+          customerNameHi: custNameHi,
+          displayAmount: dispAmt,
+          secondPart: nlu.secondPart ?? null,
+        },
+      },
+      botMessages: [msg],
+      autoSpeakText: msg.textHi,
+      openFallbackPicker: false,
+    };
+  }
+
+  // Remaining intents require a customer (missing amount with known customer goes to "Kitne rupaye?" + number pad)
+  if (!nlu.customer) {
+    const nextFailures = state.failureCount + 1;
+    const openPicker = nextFailures >= 2;
+    const msg: ChatMessage = {
+      id: makeMsgId(),
+      sender: 'bot',
+      textHi: openPicker
+        ? 'आवाज़ साफ़ नहीं आई। नीचे से नाम और रकम चुनें।'
+        : 'आवाज़ साफ़ नहीं आई, दोबारा बोलें।',
+      textRoman: openPicker
+        ? 'Awaaz saaf nahi aayi. Neeche se naam aur rakam chunein.'
+        : 'Awaaz saaf nahi aayi, dobara bolein.',
+      timestamp: nowTimeIso(),
+      speakText: 'आवाज़ साफ़ नहीं आई, दोबारा बोलें।',
+    };
+    return {
+      nextState: { ...state, failureCount: nextFailures },
+      botMessages: [msg],
+      autoSpeakText: msg.speakText ?? null,
+      openFallbackPicker: openPicker,
+    };
+  }
+
+  // Fuzzy match customer name
+  const match = matchCustomer(nlu.customer, state.customers);
+  if (match.status === 'exact') {
+    return buildConfirmationForCustomer(match.customer, nlu, state);
+  }
+
+  if (match.status === 'ambiguous') {
+    const [c1, c2] = match.candidates;
+    const msg: ChatMessage = {
+      id: makeMsgId(),
+      sender: 'bot',
+      textHi: `${c1.nameHi} या ${c2.nameHi}?`,
+      textRoman: `${c1.name} ya ${c2.name}?`,
+      timestamp: nowTimeIso(),
+      actions: [
+        {
+          id: `pick-${c1.id}`,
+          labelHi: c1.nameHi,
+          labelRoman: c1.name,
+          variant: 'choice',
+          payload: { type: 'pick_customer', value: c1.id },
+        },
+        {
+          id: `pick-${c2.id}`,
+          labelHi: c2.nameHi,
+          labelRoman: c2.name,
+          variant: 'choice',
+          payload: { type: 'pick_customer', value: c2.id },
+        },
+      ],
+    };
+    msg.speakText = msg.textHi;
+    return {
+      nextState: {
+        ...state,
+        failureCount: 0,
+        pending: {
+          kind: 'disambiguate_customer',
+          candidates: [c1, c2],
+          originalNlu: nlu,
+        },
+      },
+      botMessages: [msg],
+      autoSpeakText: msg.textHi,
+      openFallbackPicker: false,
+    };
+  }
+
+  // New customer
+  const msg: ChatMessage = {
+    id: makeMsgId(),
+    sender: 'bot',
+    textHi: `नया नाम: ${match.proposedNameHi}। जोड़ें?`,
+    textRoman: `Naya naam: ${match.proposedName}. Jodein?`,
+    timestamp: nowTimeIso(),
+    actions: buildYesNoActions('confirm_new_customer', 'हाँ, जोड़ें', 'Haan, Jodein'),
+  };
+  msg.speakText = msg.textHi;
+  return {
+    nextState: {
+      ...state,
+      failureCount: 0,
+      pending: {
+        kind: 'confirm_new_customer',
+        proposedName: match.proposedName,
+        proposedNameHi: match.proposedNameHi,
+        originalNlu: nlu,
+      },
+    },
+    botMessages: [msg],
+    autoSpeakText: msg.textHi,
+    openFallbackPicker: false,
+  };
+}
+
+export function handleAction(
+  payload: ChatActionButton['payload'],
+  state: EngineState,
+): EngineOutput {
+  if (payload.type === 'cancel_pending') {
+    const secondPart =
+      state.pending && 'secondPart' in state.pending ? state.pending.secondPart : null;
+    const cancelMsg: ChatMessage = {
+      id: makeMsgId(),
+      sender: 'bot',
+      textHi: 'ठीक है, रद्द कर दिया।',
+      textRoman: 'Theek hai, cancel kar diya.',
+      timestamp: nowTimeIso(),
+      speakText: 'ठीक है, रद्द कर दिया।',
+    };
+    const second = maybePromptSecondPart(secondPart);
+    return {
+      nextState: { ...state, pending: second.pending },
+      botMessages: second.msg ? [cancelMsg, second.msg] : [cancelMsg],
+      autoSpeakText: second.speak ?? cancelMsg.speakText ?? null,
+      openFallbackPicker: false,
+    };
+  }
+
+  if (payload.type === 'pick_amount' && state.pending?.kind === 'pick_amount') {
+    const pendingPick = state.pending;
+    const chosenAmt = Number(payload.value ?? '0');
+    const target = state.customers.find((c) => c.id === pendingPick.customerId);
+    if (!target || !Number.isFinite(chosenAmt) || chosenAmt <= 0) {
+      return {
+        nextState: state,
+        botMessages: [],
+        autoSpeakText: null,
+        openFallbackPicker: false,
+      };
+    }
+    const mode = state.pending.mode;
+    const secondPart = state.pending.secondPart ?? null;
+    const syntheticNlu: NluResult = {
+      intent: mode === 'credit' ? 'record_entry' : 'payment_received',
+      customer: target.name,
+      amount: chosenAmt,
+      paid: mode === 'payment' ? chosenAmt : 0,
+      confidence: 0.99,
+      secondPart,
+    };
+    return buildConfirmationForCustomer(target, syntheticNlu, {
+      ...state,
+      pending: null,
+    });
+  }
+
+  if (payload.type === 'pick_customer' && state.pending?.kind === 'disambiguate_customer') {
+    const chosen = state.customers.find((c) => c.id === payload.value);
+    if (!chosen) {
+      return {
+        nextState: { ...state, pending: null },
+        botMessages: [],
+        autoSpeakText: null,
+        openFallbackPicker: false,
+      };
+    }
+    return buildConfirmationForCustomer(chosen, state.pending.originalNlu, {
+      ...state,
+      pending: null,
+    });
+  }
+
+  if (payload.type === 'confirm_new_customer' && state.pending?.kind === 'confirm_new_customer') {
+    const { proposedName, proposedNameHi, originalNlu } = state.pending;
+    const { customers, customer } = createCustomerRecord(
+      state.customers,
+      proposedName,
+      proposedNameHi,
+    );
+    const nextState: EngineState = {
+      ...state,
+      customers,
+      pending: null,
+    };
+    return buildConfirmationForCustomer(customer, originalNlu, nextState);
+  }
+
+  if (payload.type === 'run_second_intent' && state.pending?.kind === 'confirm_second_intent') {
+    const secondTranscript = state.pending.secondTranscript;
+    return {
+      nextState: { ...state, pending: null },
+      botMessages: [],
+      autoSpeakText: null,
+      openFallbackPicker: false,
+      queuedSecondPartToRun: secondTranscript,
+    };
+  }
+
+  if (payload.type === 'confirm_pending' && state.pending) {
+    if (state.pending.kind === 'confirm_entry') {
+      const { customerId, customerName, customerNameHi, goodsAmount, paidAmount, secondPart } =
+        state.pending;
+      const maxAmt = Math.max(goodsAmount, paidAmount);
+      if (maxAmt >= 5000) {
+        const msg: ChatMessage = {
+          id: makeMsgId(),
+          sender: 'bot',
+          textHi: `पक्का ${formatRupees(maxAmt)} रुपये?`,
+          textRoman: `Pakka ${maxAmt}?`,
+          timestamp: nowTimeIso(),
+          actions: buildYesNoActions('confirm_large_amount', 'हाँ, पक्का', 'Pakka'),
+        };
+        msg.speakText = msg.textHi;
+        return {
+          nextState: {
+            ...state,
+            pending: {
+              kind: 'confirm_large_amount',
+              inner: {
+                kind: 'confirm_entry',
+                customerId,
+                customerName,
+                customerNameHi,
+                goodsAmount,
+                paidAmount,
+              },
+              flaggedAmount: maxAmt,
+              secondPart,
+            },
+          },
+          botMessages: [msg],
+          autoSpeakText: msg.textHi,
+          openFallbackPicker: false,
+        };
+      }
+
+      const applied = applyEntry(state.customers, state.entries, {
+        customerId,
+        goodsAmount,
+        paidAmount,
+      });
+      const savedMsg: ChatMessage = {
+        id: makeMsgId(),
+        sender: 'bot',
+        textHi: `लिख लिया! ${customerNameHi} का नया बाकी: ${formatRupees(applied.newBalance)} रुपये।`,
+        textRoman: `Likh liya! ${customerName} ka naya baaki: ${applied.newBalance} rupaye.`,
+        timestamp: nowTimeIso(),
+        speakText: `लिख लिया। ${customerNameHi} का नया बाकी ${formatRupees(applied.newBalance)} रुपये है।`,
+      };
+      const second = maybePromptSecondPart(secondPart);
+      return {
+        nextState: {
+          ...state,
+          customers: applied.customers,
+          entries: applied.entries,
+          pending: second.pending,
+        },
+        botMessages: second.msg ? [savedMsg, second.msg] : [savedMsg],
+        autoSpeakText: second.speak ?? savedMsg.speakText ?? null,
+        openFallbackPicker: false,
+      };
+    }
+
+    if (state.pending.kind === 'confirm_payment') {
+      const { customerId, customerName, customerNameHi, paidAmount, secondPart } = state.pending;
+      if (paidAmount >= 5000) {
+        const msg: ChatMessage = {
+          id: makeMsgId(),
+          sender: 'bot',
+          textHi: `पक्का ${formatRupees(paidAmount)} रुपये?`,
+          textRoman: `Pakka ${paidAmount}?`,
+          timestamp: nowTimeIso(),
+          actions: buildYesNoActions('confirm_large_amount', 'हाँ, पक्का', 'Pakka'),
+        };
+        msg.speakText = msg.textHi;
+        return {
+          nextState: {
+            ...state,
+            pending: {
+              kind: 'confirm_large_amount',
+              inner: {
+                kind: 'confirm_payment',
+                customerId,
+                customerName,
+                customerNameHi,
+                paidAmount,
+              },
+              flaggedAmount: paidAmount,
+              secondPart,
+            },
+          },
+          botMessages: [msg],
+          autoSpeakText: msg.textHi,
+          openFallbackPicker: false,
+        };
+      }
+
+      const applied = applyEntry(state.customers, state.entries, {
+        customerId,
+        goodsAmount: 0,
+        paidAmount,
+      });
+      const savedMsg: ChatMessage = {
+        id: makeMsgId(),
+        sender: 'bot',
+        textHi: `जमा लिख लिया! ${customerNameHi} का नया बाकी: ${formatRupees(applied.newBalance)} रुपये।`,
+        textRoman: `Jama likh liya! ${customerName} ka naya baaki: ${applied.newBalance} rupaye.`,
+        timestamp: nowTimeIso(),
+        speakText: `जमा लिख लिया। ${customerNameHi} का नया बाकी ${formatRupees(applied.newBalance)} रुपये है।`,
+      };
+      const second = maybePromptSecondPart(secondPart);
+      return {
+        nextState: {
+          ...state,
+          customers: applied.customers,
+          entries: applied.entries,
+          pending: second.pending,
+        },
+        botMessages: second.msg ? [savedMsg, second.msg] : [savedMsg],
+        autoSpeakText: second.speak ?? savedMsg.speakText ?? null,
+        openFallbackPicker: false,
+      };
+    }
+
+    if (state.pending.kind === 'confirm_undo') {
+      const { entryId, customerName, customerNameHi, displayAmount, secondPart } = state.pending;
+      const undone = undoEntry(state.customers, state.entries, entryId);
+      const undoneMsg: ChatMessage = {
+        id: makeMsgId(),
+        sender: 'bot',
+        textHi: `हटा दिया! ${customerNameHi} की ${formatRupees(displayAmount)} रुपये की एंट्री रद्द हो गई।`,
+        textRoman: `Hata diya! ${customerName} ki ${displayAmount} rupaye ki entry cancel ho gayi.`,
+        timestamp: nowTimeIso(),
+        speakText: `हटा दिया। ${customerNameHi} की ${formatRupees(displayAmount)} रुपये की एंट्री रद्द हो गई।`,
+      };
+      const second = maybePromptSecondPart(secondPart);
+      return {
+        nextState: {
+          ...state,
+          customers: undone.customers,
+          entries: undone.entries,
+          pending: second.pending,
+        },
+        botMessages: second.msg ? [undoneMsg, second.msg] : [undoneMsg],
+        autoSpeakText: second.speak ?? undoneMsg.speakText ?? null,
+        openFallbackPicker: false,
+      };
+    }
+  }
+
+  if (payload.type === 'confirm_large_amount' && state.pending?.kind === 'confirm_large_amount') {
+    const { inner, secondPart } = state.pending;
+    if (inner.kind === 'confirm_entry') {
+      const applied = applyEntry(state.customers, state.entries, {
+        customerId: inner.customerId,
+        goodsAmount: inner.goodsAmount,
+        paidAmount: inner.paidAmount,
+      });
+      const savedMsg: ChatMessage = {
+        id: makeMsgId(),
+        sender: 'bot',
+        textHi: `लिख लिया! ${inner.customerNameHi} का नया बाकी: ${formatRupees(
+          applied.newBalance,
+        )} रुपये।`,
+        textRoman: `Likh liya! ${inner.customerName} ka naya baaki: ${applied.newBalance} rupaye.`,
+        timestamp: nowTimeIso(),
+        speakText: `लिख लिया। ${inner.customerNameHi} का नया बाकी ${formatRupees(
+          applied.newBalance,
+        )} रुपये है।`,
+      };
+      const second = maybePromptSecondPart(secondPart);
+      return {
+        nextState: {
+          ...state,
+          customers: applied.customers,
+          entries: applied.entries,
+          pending: second.pending,
+        },
+        botMessages: second.msg ? [savedMsg, second.msg] : [savedMsg],
+        autoSpeakText: second.speak ?? savedMsg.speakText ?? null,
+        openFallbackPicker: false,
+      };
+    } else {
+      const applied = applyEntry(state.customers, state.entries, {
+        customerId: inner.customerId,
+        goodsAmount: 0,
+        paidAmount: inner.paidAmount,
+      });
+      const savedMsg: ChatMessage = {
+        id: makeMsgId(),
+        sender: 'bot',
+        textHi: `जमा लिख लिया! ${inner.customerNameHi} का नया बाकी: ${formatRupees(
+          applied.newBalance,
+        )} रुपये।`,
+        textRoman: `Jama likh liya! ${inner.customerName} ka naya baaki: ${applied.newBalance} rupaye.`,
+        timestamp: nowTimeIso(),
+        speakText: `जमा लिख लिया। ${inner.customerNameHi} का नया बाकी ${formatRupees(
+          applied.newBalance,
+        )} रुपये है।`,
+      };
+      const second = maybePromptSecondPart(secondPart);
+      return {
+        nextState: {
+          ...state,
+          customers: applied.customers,
+          entries: applied.entries,
+          pending: second.pending,
+        },
+        botMessages: second.msg ? [savedMsg, second.msg] : [savedMsg],
+        autoSpeakText: second.speak ?? savedMsg.speakText ?? null,
+        openFallbackPicker: false,
+      };
+    }
+  }
+
+  return {
+    nextState: state,
+    botMessages: [],
+    autoSpeakText: null,
+    openFallbackPicker: false,
+  };
+}

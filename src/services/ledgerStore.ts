@@ -1,0 +1,376 @@
+import { Customer, LedgerEntry, OverdueItem } from '../types';
+
+const CUSTOMERS_KEY = 'bolo_muneem_customers_v1';
+const ENTRIES_KEY = 'bolo_muneem_entries_v1';
+
+function daysAgoIso(days: number, hoursOffset = 10): string {
+  const d = new Date();
+  d.setDate(d.getDate() - days);
+  d.setHours(hoursOffset, 15, 0, 0);
+  return d.toISOString();
+}
+
+export function createSeedData(): { customers: Customer[]; entries: LedgerEntry[] } {
+  const customers: Customer[] = [
+    {
+      id: 'cust-sharma',
+      name: 'Sharma ji',
+      nameHi: 'शर्मा जी',
+      balance: 800,
+      lastEntryDate: daysAgoIso(2, 18),
+      createdAt: daysAgoIso(60),
+    },
+    {
+      id: 'cust-verma',
+      name: 'Verma ji',
+      nameHi: 'वर्मा जी',
+      balance: 1450,
+      lastEntryDate: daysAgoIso(38, 11),
+      createdAt: daysAgoIso(90),
+    },
+    {
+      id: 'cust-ramesh',
+      name: 'Ramesh ji',
+      nameHi: 'रमेश जी',
+      balance: 620,
+      lastEntryDate: daysAgoIso(44, 16),
+      createdAt: daysAgoIso(75),
+    },
+    {
+      id: 'cust-sunita',
+      name: 'Sunita Devi',
+      nameHi: 'सुनीता देवी',
+      balance: 350,
+      lastEntryDate: daysAgoIso(4, 9),
+      createdAt: daysAgoIso(40),
+    },
+    {
+      id: 'cust-pandey',
+      name: 'Pandey ji',
+      nameHi: 'पांडे जी',
+      balance: 2100,
+      lastEntryDate: daysAgoIso(33, 19),
+      createdAt: daysAgoIso(80),
+    },
+  ];
+
+  const entries: LedgerEntry[] = [
+    // Sharma ji: 5 entries summing to 800
+    {
+      id: 'ent-sharma-5',
+      customerId: 'cust-sharma',
+      customerName: 'Sharma ji',
+      type: 'mixed',
+      goodsAmount: 250,
+      paidAmount: 100,
+      netChange: 150,
+      timestamp: daysAgoIso(2, 18),
+      note: 'आटा, तेल और दाल',
+    },
+    {
+      id: 'ent-sharma-4',
+      customerId: 'cust-sharma',
+      customerName: 'Sharma ji',
+      type: 'payment',
+      goodsAmount: 0,
+      paidAmount: 200,
+      netChange: -200,
+      timestamp: daysAgoIso(7, 17),
+      note: 'नकद जमा',
+    },
+    {
+      id: 'ent-sharma-3',
+      customerId: 'cust-sharma',
+      customerName: 'Sharma ji',
+      type: 'credit',
+      goodsAmount: 350,
+      paidAmount: 0,
+      netChange: 350,
+      timestamp: daysAgoIso(12, 11),
+      note: 'चावल और चीनी',
+    },
+    {
+      id: 'ent-sharma-2',
+      customerId: 'cust-sharma',
+      customerName: 'Sharma ji',
+      type: 'mixed',
+      goodsAmount: 400,
+      paidAmount: 150,
+      netChange: 250,
+      timestamp: daysAgoIso(19, 20),
+      note: 'घर का राशन',
+    },
+    {
+      id: 'ent-sharma-1',
+      customerId: 'cust-sharma',
+      customerName: 'Sharma ji',
+      type: 'credit',
+      goodsAmount: 250,
+      paidAmount: 0,
+      netChange: 250,
+      timestamp: daysAgoIso(28, 10),
+      note: 'चाय पत्ती और बिस्कुट',
+    },
+    // Verma ji: 1450 (38 days ago)
+    {
+      id: 'ent-verma-2',
+      customerId: 'cust-verma',
+      customerName: 'Verma ji',
+      type: 'credit',
+      goodsAmount: 950,
+      paidAmount: 0,
+      netChange: 950,
+      timestamp: daysAgoIso(38, 11),
+      note: 'तेल टिन और मसाले',
+    },
+    {
+      id: 'ent-verma-1',
+      customerId: 'cust-verma',
+      customerName: 'Verma ji',
+      type: 'credit',
+      goodsAmount: 500,
+      paidAmount: 0,
+      netChange: 500,
+      timestamp: daysAgoIso(52, 14),
+      note: 'दाल-चावल',
+    },
+    // Ramesh ji: 620 (44 days ago)
+    {
+      id: 'ent-ramesh-1',
+      customerId: 'cust-ramesh',
+      customerName: 'Ramesh ji',
+      type: 'mixed',
+      goodsAmount: 820,
+      paidAmount: 200,
+      netChange: 620,
+      timestamp: daysAgoIso(44, 16),
+      note: 'किराना सामान',
+    },
+    // Sunita Devi: 350 (4 days ago)
+    {
+      id: 'ent-sunita-1',
+      customerId: 'cust-sunita',
+      customerName: 'Sunita Devi',
+      type: 'credit',
+      goodsAmount: 350,
+      paidAmount: 0,
+      netChange: 350,
+      timestamp: daysAgoIso(4, 9),
+      note: 'दूध, ब्रेड और घी',
+    },
+    // Pandey ji: 2100 (33 days ago)
+    {
+      id: 'ent-pandey-2',
+      customerId: 'cust-pandey',
+      customerName: 'Pandey ji',
+      type: 'credit',
+      goodsAmount: 1300,
+      paidAmount: 0,
+      netChange: 1300,
+      timestamp: daysAgoIso(33, 19),
+      note: 'महीने का राशन',
+    },
+    {
+      id: 'ent-pandey-1',
+      customerId: 'cust-pandey',
+      customerName: 'Pandey ji',
+      type: 'credit',
+      goodsAmount: 800,
+      paidAmount: 0,
+      netChange: 800,
+      timestamp: daysAgoIso(48, 12),
+      note: 'आटा और घी',
+    },
+  ];
+
+  return { customers, entries };
+}
+
+function hasLocalStorage(): boolean {
+  try {
+    return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
+  } catch {
+    return false;
+  }
+}
+
+export function loadLedger(): { customers: Customer[]; entries: LedgerEntry[] } {
+  if (!hasLocalStorage()) {
+    return createSeedData();
+  }
+  try {
+    const rawCust = window.localStorage.getItem(CUSTOMERS_KEY);
+    const rawEnt = window.localStorage.getItem(ENTRIES_KEY);
+    if (!rawCust || !rawEnt) {
+      const seed = createSeedData();
+      saveLedger(seed.customers, seed.entries);
+      return seed;
+    }
+    const customers = JSON.parse(rawCust) as Customer[];
+    const entries = JSON.parse(rawEnt) as LedgerEntry[];
+    if (!Array.isArray(customers) || !Array.isArray(entries) || customers.length === 0) {
+      const seed = createSeedData();
+      saveLedger(seed.customers, seed.entries);
+      return seed;
+    }
+    return { customers, entries };
+  } catch {
+    const seed = createSeedData();
+    saveLedger(seed.customers, seed.entries);
+    return seed;
+  }
+}
+
+export function saveLedger(customers: Customer[], entries: LedgerEntry[]): void {
+  if (!hasLocalStorage()) return;
+  try {
+    window.localStorage.setItem(CUSTOMERS_KEY, JSON.stringify(customers));
+    window.localStorage.setItem(ENTRIES_KEY, JSON.stringify(entries));
+  } catch {
+    // Ignore storage quota errors in restricted mode
+  }
+}
+
+export function createCustomerRecord(
+  customers: Customer[],
+  name: string,
+  nameHi: string,
+): { customers: Customer[]; customer: Customer } {
+  const now = new Date().toISOString();
+  const newCustomer: Customer = {
+    id: `cust-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    nameHi,
+    balance: 0,
+    lastEntryDate: now,
+    createdAt: now,
+  };
+  return {
+    customers: [newCustomer, ...customers],
+    customer: newCustomer,
+  };
+}
+
+export function applyEntry(
+  customers: Customer[],
+  entries: LedgerEntry[],
+  params: {
+    customerId: string;
+    goodsAmount: number;
+    paidAmount: number;
+    note?: string;
+  },
+): { customers: Customer[]; entries: LedgerEntry[]; createdEntry: LedgerEntry; newBalance: number } {
+  const { customerId, goodsAmount, paidAmount, note } = params;
+  const target = customers.find((c) => c.id === customerId);
+  if (!target) {
+    throw new Error(`Customer not found: ${customerId}`);
+  }
+
+  const netChange = goodsAmount - paidAmount;
+  const now = new Date().toISOString();
+  const type: LedgerEntry['type'] =
+    goodsAmount > 0 && paidAmount > 0
+      ? 'mixed'
+      : goodsAmount > 0
+        ? 'credit'
+        : 'payment';
+
+  const createdEntry: LedgerEntry = {
+    id: `ent-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    customerId: target.id,
+    customerName: target.name,
+    type,
+    goodsAmount,
+    paidAmount,
+    netChange,
+    timestamp: now,
+    note,
+  };
+
+  const newBalance = target.balance + netChange;
+  const nextCustomers = customers.map((c) =>
+    c.id === customerId ? { ...c, balance: newBalance, lastEntryDate: now } : c,
+  );
+  const nextEntries = [createdEntry, ...entries];
+
+  return {
+    customers: nextCustomers,
+    entries: nextEntries,
+    createdEntry,
+    newBalance,
+  };
+}
+
+export function undoEntry(
+  customers: Customer[],
+  entries: LedgerEntry[],
+  entryId: string,
+): { customers: Customer[]; entries: LedgerEntry[]; removed: LedgerEntry | null } {
+  const targetEntry = entries.find((e) => e.id === entryId);
+  if (!targetEntry) {
+    return { customers, entries, removed: null };
+  }
+
+  const nextEntries = entries.filter((e) => e.id !== entryId);
+  const remainingForCust = nextEntries
+    .filter((e) => e.customerId === targetEntry.customerId)
+    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+  const nextCustomers = customers.map((c) => {
+    if (c.id !== targetEntry.customerId) return c;
+    return {
+      ...c,
+      balance: c.balance - targetEntry.netChange,
+      lastEntryDate: remainingForCust[0]?.timestamp ?? c.createdAt,
+    };
+  });
+
+  return {
+    customers: nextCustomers,
+    entries: nextEntries,
+    removed: targetEntry,
+  };
+}
+
+export function getDaysPending(isoDate: string, now = new Date()): number {
+  const then = new Date(isoDate).getTime();
+  const diffMs = Math.max(0, now.getTime() - then);
+  return Math.floor(diffMs / (1000 * 60 * 60 * 24));
+}
+
+export function getOverdueCustomers(
+  customers: Customer[],
+  minDays = 30,
+  now = new Date(),
+): OverdueItem[] {
+  return customers
+    .filter((c) => c.balance > 0)
+    .map((c) => ({
+      customerId: c.id,
+      name: c.name,
+      nameHi: c.nameHi,
+      amount: c.balance,
+      daysPending: getDaysPending(c.lastEntryDate, now),
+    }))
+    .filter((item) => item.daysPending > minDays)
+    .sort((a, b) => b.daysPending - a.daysPending);
+}
+
+export function getCustomerHistory(
+  entries: LedgerEntry[],
+  customerId: string,
+  limit = 5,
+): LedgerEntry[] {
+  return entries
+    .filter((e) => e.customerId === customerId)
+    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+    .slice(0, limit);
+}
+
+export function getLatestEntry(entries: LedgerEntry[]): LedgerEntry | null {
+  if (entries.length === 0) return null;
+  return [...entries].sort(
+    (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
+  )[0];
+}

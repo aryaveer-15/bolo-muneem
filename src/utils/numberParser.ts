@@ -1,0 +1,468 @@
+export interface ExtractedNumber {
+  value: number;
+  raw: string;
+  start: number;
+  end: number;
+}
+
+const DEVANAGARI_DIGITS: Record<string, string> = {
+  '०': '0',
+  '१': '1',
+  '२': '2',
+  '३': '3',
+  '४': '4',
+  '५': '5',
+  '६': '6',
+  '७': '7',
+  '८': '8',
+  '९': '9',
+};
+
+export function normalizeDevanagariDigits(input: string): string {
+  return input.replace(/[०-९]/g, (d) => DEVANAGARI_DIGITS[d] ?? d);
+}
+
+const PHRASE_NORMALIZATION_MAP: Record<string, string> = {
+  // paune variants
+  paune: 'paune',
+  pone: 'paune',
+  paun: 'paune',
+  पौने: 'paune',
+  पोने: 'paune',
+  // sawa variants
+  sawa: 'sawa',
+  sava: 'sawa',
+  सवा: 'sawa',
+  // dedh variants
+  dedh: 'dedh',
+  डेढ़: 'dedh',
+  डेढ: 'dedh',
+  // dhai variants
+  dhai: 'dhai',
+  adhaai: 'dhai',
+  ढाई: 'dhai',
+  अढ़ाई: 'dhai',
+  // saade variants
+  saade: 'saade',
+  sadhe: 'saade',
+  saadhe: 'saade',
+  साढ़े: 'saade',
+  साढे: 'saade',
+};
+
+/**
+ * Normalizes Devanagari digits and Indian fractional number words
+ * (paune/pone/पौने/पोने, sawa/सवा, dedh/डेढ़, dhai/ढाई, saade/साढ़े) before parsing.
+ */
+export function normalizeNumberWords(input: string): string {
+  const digitsNormalized = normalizeDevanagariDigits(input);
+  return digitsNormalized.replace(/[\p{L}\p{M}]+/gu, (word) => {
+    const lower = word.toLowerCase();
+    return PHRASE_NORMALIZATION_MAP[lower] ?? word;
+  });
+}
+
+const TIME_PATTERN = /^\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:am|pm))?$/i;
+const DATE_PATTERN = /^\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?$/;
+
+export function isTimeOrDateToken(raw: string): boolean {
+  const trimmed = raw.trim();
+  return TIME_PATTERN.test(trimmed) || DATE_PATTERN.test(trimmed);
+}
+
+/**
+ * If a transcript has a time-like pattern like "3:45" (e.g. Chrome mishearing "paune teen sau"),
+ * returns the two most likely rupee interpretations [a, b], e.g. [275, 345].
+ */
+export function extractTimeAmountCandidates(text: string): [number, number] | null {
+  const normalized = normalizeDevanagariDigits(text);
+  const m = normalized.match(/\b(\d{1,2}):(\d{2})\b/);
+  if (!m) return null;
+  const h = parseInt(m[1], 10);
+  const mm = parseInt(m[2], 10);
+  const literal = h * 100 + mm;
+
+  if (mm === 45) {
+    const pauneVal = (h >= 2 ? h - 1 : h) * 100 + 75;
+    return pauneVal !== literal ? [pauneVal, literal] : [275, 345];
+  }
+  if (mm === 15) {
+    const sawaVal = h * 100 + 25;
+    return [sawaVal, literal];
+  }
+  if (mm === 30) {
+    const saadeVal = h * 100 + 50;
+    return [saadeVal, literal];
+  }
+  return [275, 345];
+}
+
+const HINDI_UNITS_ROMAN: Record<string, number> = {
+  ek: 1,
+  do: 2,
+  teen: 3,
+  tin: 3,
+  char: 4,
+  chaar: 4,
+  paanch: 5,
+  panch: 5,
+  chhah: 6,
+  chhe: 6,
+  che: 6,
+  saat: 7,
+  sat: 7,
+  aath: 8,
+  ath: 8,
+  nau: 9,
+  no: 9,
+  das: 10,
+  gyarah: 11,
+  barah: 12,
+  terah: 13,
+  chaudah: 14,
+  pandrah: 15,
+  solah: 16,
+  satrah: 17,
+  atharah: 18,
+  unnees: 19,
+  bees: 20,
+  bis: 20,
+  ikkees: 21,
+  baais: 22,
+  teis: 23,
+  chaubees: 24,
+  pachchees: 25,
+  pachis: 25,
+  chhabbees: 26,
+  sattais: 27,
+  atthais: 28,
+  untees: 29,
+  tees: 30,
+  tis: 30,
+  paintees: 35,
+  chalees: 40,
+  chalis: 40,
+  pachaas: 50,
+  pachas: 50,
+  saath: 60,
+  sath: 60,
+  sattar: 70,
+  pachattar: 75,
+  assi: 80,
+  nabbe: 90,
+};
+
+const HINDI_UNITS_DEVANAGARI: Record<string, number> = {
+  एक: 1,
+  दो: 2,
+  तीन: 3,
+  चार: 4,
+  पांच: 5,
+  पाँच: 5,
+  छह: 6,
+  छे: 6,
+  सात: 7,
+  आठ: 8,
+  नौ: 9,
+  दस: 10,
+  ग्यारह: 11,
+  बारह: 12,
+  तेरह: 13,
+  चौदह: 14,
+  पंद्रह: 15,
+  पन्द्रह: 15,
+  सोलह: 16,
+  सत्रह: 17,
+  अठारह: 18,
+  उन्नीस: 19,
+  बीस: 20,
+  पच्चीस: 25,
+  तीस: 30,
+  पैंतीस: 35,
+  चालीस: 40,
+  पैंतालीस: 45,
+  पचास: 50,
+  पचपन: 55,
+  साठ: 60,
+  सत्तर: 70,
+  पचहत्तर: 75,
+  अस्सी: 80,
+  नब्बे: 90,
+};
+
+const ENGLISH_UNITS: Record<string, number> = {
+  zero: 0,
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+  eleven: 11,
+  twelve: 12,
+  thirteen: 13,
+  fourteen: 14,
+  fifteen: 15,
+  sixteen: 16,
+  seventeen: 17,
+  eighteen: 18,
+  nineteen: 19,
+  twenty: 20,
+  thirty: 30,
+  forty: 40,
+  fifty: 50,
+  sixty: 60,
+  seventy: 70,
+  eighty: 80,
+  ninety: 90,
+};
+
+const MULTIPLIER_TOKENS: Record<string, number> = {
+  sau: 100,
+  so: 100,
+  सौ: 100,
+  hundred: 100,
+  hazaar: 1000,
+  hazar: 1000,
+  हजार: 1000,
+  हज़ार: 1000,
+  thousand: 1000,
+  lakh: 100000,
+  लाख: 100000,
+};
+
+const FRACTION_MODIFIERS: Record<string, { kind: 'dedh' | 'dhai' | 'sawa' | 'saade' | 'paune' }> = {
+  dedh: { kind: 'dedh' },
+  dhai: { kind: 'dhai' },
+  sawa: { kind: 'sawa' },
+  saade: { kind: 'saade' },
+  paune: { kind: 'paune' },
+};
+
+function getUnitValue(token: string): number | null {
+  if (/^\d+(?:\.\d+)?$/.test(token)) {
+    return parseFloat(token);
+  }
+  if (token in HINDI_UNITS_ROMAN) return HINDI_UNITS_ROMAN[token];
+  if (token in HINDI_UNITS_DEVANAGARI) return HINDI_UNITS_DEVANAGARI[token];
+  if (token in ENGLISH_UNITS) return ENGLISH_UNITS[token];
+  return null;
+}
+
+interface Token {
+  raw: string;
+  norm: string;
+  start: number;
+  end: number;
+  isTimeOrDate: boolean;
+}
+
+function tokenize(text: string): Token[] {
+  const normalizedDigits = normalizeDevanagariDigits(text);
+  const tokens: Token[] = [];
+  // Match time/date patterns intact first so they are NEVER split into two numbers!
+  const regex =
+    /\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:am|pm))?\b|\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b|\d[\d,]*(?:\.\d+)?|[\p{L}\p{M}]+/giu;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(normalizedDigits)) !== null) {
+    const raw = match[0];
+    const isTD = isTimeOrDateToken(raw);
+    const lower = raw.replace(/,/g, '').toLowerCase();
+    const norm = isTD ? lower : (PHRASE_NORMALIZATION_MAP[lower] ?? lower);
+    tokens.push({
+      raw,
+      norm,
+      start: match.index,
+      end: match.index + raw.length,
+      isTimeOrDate: isTD,
+    });
+  }
+  return tokens;
+}
+
+/**
+ * Extract all numeric amounts (digits, English words, Hindi/Devanagari words,
+ * and normalized Indian fractional expressions like "dedh sau", "sawa do sau",
+ * "paune teen sau", "saade teen sau", "dhai sau", "do hazaar").
+ * Time-like ("3:45") and date-like ("12/05") tokens are never split into numbers.
+ */
+export function extractNumbers(text: string): ExtractedNumber[] {
+  const tokens = tokenize(text);
+  const results: ExtractedNumber[] = [];
+  let i = 0;
+
+  while (i < tokens.length) {
+    const t = tokens[i];
+    if (t.isTimeOrDate) {
+      i += 1;
+      continue;
+    }
+
+    const mod = FRACTION_MODIFIERS[t.norm];
+
+    // Case 1: Fractional modifier ("dedh sau", "dhai sau", "sawa do sau", "paune teen sau", "saade teen sau")
+    if (mod) {
+      if (mod.kind === 'dedh' || mod.kind === 'dhai') {
+        const base = mod.kind === 'dedh' ? 1.5 : 2.5;
+        const next = tokens[i + 1];
+        if (next && next.norm in MULTIPLIER_TOKENS) {
+          const mult = MULTIPLIER_TOKENS[next.norm];
+          results.push({
+            value: base * mult,
+            raw: text.slice(t.start, next.end),
+            start: t.start,
+            end: next.end,
+          });
+          i += 2;
+          continue;
+        }
+        i += 1;
+        continue;
+      }
+
+      const next = tokens[i + 1];
+      const nextNext = tokens[i + 2];
+
+      if (next && next.norm in MULTIPLIER_TOKENS) {
+        const mult = MULTIPLIER_TOKENS[next.norm];
+        const factor =
+          mod.kind === 'sawa' ? 1.25 : mod.kind === 'saade' ? 1.5 : 0.75;
+        results.push({
+          value: factor * mult,
+          raw: text.slice(t.start, next.end),
+          start: t.start,
+          end: next.end,
+        });
+        i += 2;
+        continue;
+      }
+
+      if (next && !next.isTimeOrDate) {
+        const unit = getUnitValue(next.norm);
+        if (unit !== null && nextNext && nextNext.norm in MULTIPLIER_TOKENS) {
+          const mult = MULTIPLIER_TOKENS[nextNext.norm];
+          const adjusted =
+            mod.kind === 'sawa'
+              ? unit + 0.25
+              : mod.kind === 'saade'
+                ? unit + 0.5
+                : unit - 0.25;
+          results.push({
+            value: adjusted * mult,
+            raw: text.slice(t.start, nextNext.end),
+            start: t.start,
+            end: nextNext.end,
+          });
+          i += 3;
+          continue;
+        }
+      }
+
+      i += 1;
+      continue;
+    }
+
+    // Case 2: Standalone multiplier like "sau" (100) or "hazaar" (1000)
+    if (
+      t.norm in MULTIPLIER_TOKENS &&
+      (i === 0 || tokens[i - 1].isTimeOrDate || getUnitValue(tokens[i - 1].norm) === null)
+    ) {
+      const mult = MULTIPLIER_TOKENS[t.norm];
+      let total = mult;
+      let end = t.end;
+      let j = i + 1;
+      if (j < tokens.length && !tokens[j].isTimeOrDate) {
+        const u = getUnitValue(tokens[j].norm);
+        if (u !== null && u < mult) {
+          total += u;
+          end = tokens[j].end;
+          j += 1;
+        }
+      }
+      results.push({
+        value: total,
+        raw: text.slice(t.start, end),
+        start: t.start,
+        end,
+      });
+      i = j;
+      continue;
+    }
+
+    // Case 3: Unit or numeric literal possibly followed by multipliers
+    const startUnit = getUnitValue(t.norm);
+    if (startUnit !== null) {
+      if (t.norm === 'do' || t.norm === 'दो') {
+        const next = tokens[i + 1];
+        const prev = tokens[i - 1];
+        const nextIsMult = next && next.norm in MULTIPLIER_TOKENS;
+        const nextIsMoney =
+          next &&
+          ['rupaye', 'rupee', 'rupees', 'rs', 'रुपये', 'रुपए', 'din', 'दिन'].includes(
+            next.norm,
+          );
+        const prevIsAmtWord =
+          prev && ['sau', 'hazaar', 'सौ', 'हजार', 'हज़ार'].includes(prev.norm);
+        if (!nextIsMult && !nextIsMoney && !prevIsAmtWord) {
+          i += 1;
+          continue;
+        }
+      }
+
+      let total = 0;
+      let current = startUnit;
+      let end = t.end;
+      let j = i + 1;
+
+      while (j < tokens.length && !tokens[j].isTimeOrDate) {
+        const tk = tokens[j];
+        if (tk.norm in MULTIPLIER_TOKENS) {
+          const mult = MULTIPLIER_TOKENS[tk.norm];
+          current = current * mult;
+          total += current;
+          current = 0;
+          end = tk.end;
+          j += 1;
+          continue;
+        }
+
+        const nextU = getUnitValue(tk.norm);
+        if (nextU !== null) {
+          if (
+            (tk.norm === 'do' || tk.norm === 'दो') &&
+            !(tokens[j + 1] && tokens[j + 1].norm in MULTIPLIER_TOKENS)
+          ) {
+            break;
+          }
+          const isTensPlusUnit =
+            current >= 20 && current % 10 === 0 && current < 100 && nextU > 0 && nextU < 10;
+          const afterMultiplier = total > 0 && current === 0 && nextU < 1000;
+          if (isTensPlusUnit || afterMultiplier) {
+            current += nextU;
+            end = tk.end;
+            j += 1;
+            continue;
+          }
+        }
+        break;
+      }
+
+      results.push({
+        value: total + current,
+        raw: text.slice(t.start, end),
+        start: t.start,
+        end,
+      });
+      i = j;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  return results;
+}

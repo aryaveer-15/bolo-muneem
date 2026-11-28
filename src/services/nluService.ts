@@ -1,0 +1,690 @@
+import { Customer, IntentType, NluResult } from '../types';
+import {
+  extractNumbers,
+  ExtractedNumber,
+  extractTimeAmountCandidates,
+  normalizeNumberWords,
+} from '../utils/numberParser';
+
+const YES_PATTERNS =
+  /^(haan|ha|han|haan ji|hanji|yes|y|ok|okay|theek|thik|theek hai|sahi|sahi hai|bilkul|kar do|kardo|karo|pakka|jodo|jod do|हां|हाँ|हाँ जी|जी|ठीक|ठीक है|सही|सही है|कर दो|पक्का|जोड़ो|जोड़ दो)$/i;
+
+const NO_PATTERNS =
+  /^(nahi|nahin|na|no|n|mat karo|cancel|galat|galat hai|rehne do|rhne do|छोड़ो|नहीं|ना|मत करो|गलत|गलत है|रहने दो|कैंसिल)$/i;
+
+const PENDING_REJECT_REGEX =
+  /(?:^|\s)(?:galat|cancel|nahi|nahin|rehne\s*do|rhne\s*do|mat\s*karo|no|nope|गलत|कैंसिल|नहीं|रहने\s*दो|मत\s*करो|छोड़ो)(?=$|\s|[.,!?।])/i;
+
+const PENDING_CONFIRM_REGEX =
+  /(?:^|\s)(?:haan|ha|han|hanji|haan\s*ji|yes|sahi|theek|thik|pakka|kar\s*do|kardo|jodo|ok|okay|हाँ|हां|सही|ठीक|पक्का|कर\s*दो|जोड़ो)(?=$|\s|[.,!?।])/i;
+
+const UNDO_KEYWORDS = [
+  'galat tha',
+  'cancel karo',
+  'cancel kar',
+  'undo',
+  'hatao',
+  'hata do',
+  'hata dein',
+  'hata de',
+  'aakhri entry',
+  'akhri entry',
+  'last entry',
+  'mitao',
+  'mita do',
+  'wapas lo',
+  'गलत था',
+  'कैंसिल करो',
+  'कैंसिल कर',
+  'हटाओ',
+  'हटा दो',
+  'हटा दें',
+  'आखिरी एंट्री',
+  'आखरी एंट्री',
+  'मिटाओ',
+  'मिटा दो',
+];
+
+const OVERDUE_KEYWORDS = [
+  'overdue',
+  'din se zyada',
+  'din se jyada',
+  'din se upar',
+  'din ho gaye',
+  'kaun kaun',
+  'kon kon',
+  'kaun-kaun',
+  'kis kis',
+  'purane baaki',
+  'purana baaki',
+  'zyada baaki',
+  'दिन से ज्यादा',
+  'दिन से ज़्यादा',
+  'दिन से ऊपर',
+  'कौन कौन',
+  'कौन-कौन',
+  'किस किस',
+  'पुराने बाकी',
+  'ज़्यादा दिन',
+];
+
+const HISTORY_KEYWORDS = [
+  'entries',
+  'entry',
+  'history',
+  'hisab',
+  'hisaab',
+  'khata',
+  'pichhli',
+  'pichli',
+  'purani entry',
+  'एंट्री',
+  'एंट्रीज',
+  'हिसाब',
+  'खाता',
+  'पिछली',
+  'रिकॉर्ड',
+];
+
+const BALANCE_KEYWORDS = [
+  'kitna baaki',
+  'kitne baaki',
+  'kitna baki',
+  'kitne baki',
+  'kitna udhaar',
+  'kitna udhar',
+  'kitne paise',
+  'kitna paisa',
+  'balance',
+  'baaki hai',
+  'baki hai',
+  'kitna dena',
+  'kitna lena',
+  'कितना बाकी',
+  'कितने बाकी',
+  'कितना उधार',
+  'कितने पैसे',
+  'बैलेंस',
+  'बाकी है',
+];
+
+const GOODS_KEYWORDS = [
+  'saaman',
+  'saman',
+  'liya',
+  'liye',
+  'lee',
+  'kharida',
+  'khareeda',
+  'udhaar',
+  'udhar',
+  'likh',
+  'likho',
+  'likh lo',
+  'chadha',
+  'daal',
+  'maal',
+  'rashan',
+  'ration',
+  'took',
+  'bought',
+  'goods',
+  'credit',
+  'सामान',
+  'समान',
+  'लिया',
+  'लिए',
+  'खरीदा',
+  'उधार',
+  'लिख',
+  'लिखो',
+  'चढ़ा',
+  'माल',
+  'राशन',
+];
+
+const PAYMENT_KEYWORDS = [
+  'diye',
+  'diya',
+  'de diya',
+  'de diye',
+  'wapas',
+  'vapas',
+  'jama',
+  'paid',
+  'gave',
+  'give',
+  'received',
+  'mila',
+  'mile',
+  'vasool',
+  'payment',
+  'दिए',
+  'दिया',
+  'दे दिए',
+  'दे दिया',
+  'वापस',
+  'जमा',
+  'मिले',
+  'मिला',
+  'पेमेंट',
+];
+
+const LEADING_FILLERS = new Set([
+  'aaj',
+  'abhi',
+  'kal',
+  'bhai',
+  'arey',
+  'sunno',
+  'suno',
+  'dekho',
+  'batao',
+  'bataiye',
+  'likho',
+  'please',
+  'bolo',
+  'muneem',
+  'आज',
+  'अभी',
+  'कल',
+  'भाई',
+  'सुनो',
+  'देखो',
+  'बताओ',
+  'लिखो',
+  'बोलो',
+  'मुनीम',
+]);
+
+const STOP_NAME_TOKENS = new Set([
+  'ka',
+  'ki',
+  'ke',
+  'ne',
+  'ko',
+  'se',
+  'mein',
+  'me',
+  'pe',
+  'par',
+  'aur',
+  'or',
+  'rupaye',
+  'rupees',
+  'rupee',
+  'rs',
+  'din',
+  'days',
+  'kitna',
+  'kitne',
+  'kya',
+  'kaun',
+  'kon',
+  'baaki',
+  'baki',
+  'hai',
+  'hain',
+  'tha',
+  'the',
+  'pichhli',
+  'pichli',
+  'entries',
+  'entry',
+  'history',
+  'balance',
+  'hisab',
+  'hisaab',
+  'batao',
+  'dikhao',
+  'likho',
+  'karo',
+  'का',
+  'की',
+  'के',
+  'ने',
+  'को',
+  'से',
+  'में',
+  'पर',
+  'और',
+  'रुपये',
+  'रुपए',
+  'दिन',
+  'कितना',
+  'कितने',
+  'क्या',
+  'कौन',
+  'बाकी',
+  'है',
+  'हैं',
+  'था',
+  'पिछली',
+  'एंट्री',
+  'हिसाब',
+  'बताओ',
+  'दिखाओ',
+  'लिखो',
+  'करो',
+  ...GOODS_KEYWORDS,
+  ...PAYMENT_KEYWORDS,
+]);
+
+function includesAny(textLower: string, keywords: string[]): boolean {
+  return keywords.some((kw) => textLower.includes(kw));
+}
+
+function splitCompoundUtterance(text: string): { first: string; second: string | null } {
+  // Split on " aur ", " और ", " and ", " saath hi ", "; "
+  const splitRegex = /\s+(?:aur|और|and|saath\s+hi|साथ\s+ही)\s+|;\s*/i;
+  const match = splitRegex.exec(text);
+  if (!match || match.index === undefined) {
+    return { first: text, second: null };
+  }
+
+  const first = text.slice(0, match.index).trim();
+  const second = text.slice(match.index + match[0].length).trim();
+
+  if (!first || !second) {
+    return { first: text, second: null };
+  }
+
+  const secondLower = second.toLowerCase();
+  const secondHasPostpositionName =
+    /^[\p{L}\p{M}\s]{2,28}\s+(?:ne|ka|ki|ke|ko|ने|का|की|के|को)\b/u.test(second);
+  const secondIsDistinctQuery =
+    includesAny(secondLower, BALANCE_KEYWORDS) ||
+    includesAny(secondLower, OVERDUE_KEYWORDS) ||
+    includesAny(secondLower, HISTORY_KEYWORDS) ||
+    includesAny(secondLower, UNDO_KEYWORDS);
+
+  // e.g. "Sharma ji ne 150 ka saaman liya aur 50 diye" -> NOT compound (no new customer, not distinct query)
+  if (!secondHasPostpositionName && !secondIsDistinctQuery) {
+    return { first: text, second: null };
+  }
+
+  return { first, second };
+}
+
+function extractCustomerCandidate(text: string, numbers: ExtractedNumber[]): string | null {
+  // Strip out number spans and time/date patterns so we don't confuse them with customer names
+  let cleaned = text;
+  const sortedNums = [...numbers].sort((a, b) => b.start - a.start);
+  for (const n of sortedNums) {
+    cleaned = cleaned.slice(0, n.start) + ' ' + cleaned.slice(n.end);
+  }
+  cleaned = cleaned
+    .replace(/\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:am|pm))?\b/gi, ' ')
+    .replace(/\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b/g, ' ')
+    .replace(/[?,!.।]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Pattern 1: "<Name> ne/ka/ki/ke/ko ..."
+  const postPosMatch = cleaned.match(
+    /^([\p{L}\p{M}]+(?:\s+[\p{L}\p{M}]+){0,2})\s+(?:ne|ka|ki|ke|ko|ने|का|की|के|को)\b/iu,
+  );
+  if (postPosMatch) {
+    const tokens = postPosMatch[1]
+      .split(/\s+/)
+      .filter((t) => t && !LEADING_FILLERS.has(t.toLowerCase()) && !STOP_NAME_TOKENS.has(t.toLowerCase()));
+    if (tokens.length > 0) {
+      return tokens.join(' ');
+    }
+  }
+
+  // Pattern 2: "<Name> paid/took/bought/owes/balance/history"
+  const engVerbMatch = cleaned.match(
+    /^([\p{L}\p{M}]+(?:\s+[\p{L}\p{M}]+){0,2})\s+(?:paid|took|bought|gave|owes|balance|history)\b/iu,
+  );
+  if (engVerbMatch) {
+    const tokens = engVerbMatch[1]
+      .split(/\s+/)
+      .filter((t) => t && !LEADING_FILLERS.has(t.toLowerCase()) && !STOP_NAME_TOKENS.has(t.toLowerCase()));
+    if (tokens.length > 0) {
+      return tokens.join(' ');
+    }
+  }
+
+  // Pattern 3: Remove stop words & fillers and inspect remaining leading tokens
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  const candidateTokens: string[] = [];
+  for (const w of words) {
+    const lw = w.toLowerCase();
+    if (LEADING_FILLERS.has(lw) && candidateTokens.length === 0) continue;
+    if (STOP_NAME_TOKENS.has(lw)) {
+      if (candidateTokens.length > 0) break;
+      continue;
+    }
+    candidateTokens.push(w);
+    if (candidateTokens.length >= 2) break;
+  }
+
+  if (candidateTokens.length > 0) {
+    return candidateTokens.join(' ');
+  }
+
+  return null;
+}
+
+function assignAmounts(
+  text: string,
+  numbers: ExtractedNumber[],
+  intent: IntentType,
+): { amount: number | null; paid: number | null } {
+  if (intent === 'payment_received') {
+    const val = numbers[0]?.value ?? null;
+    return { amount: val, paid: val };
+  }
+
+  if (intent !== 'record_entry') {
+    return { amount: null, paid: null };
+  }
+
+  if (numbers.length === 0) {
+    return { amount: null, paid: null };
+  }
+
+  if (numbers.length === 1) {
+    // Check if the single number explicitly precedes payment verb instead of goods
+    return { amount: numbers[0].value, paid: 0 };
+  }
+
+  // Multiple numbers: look at context after each number to distinguish goods vs paid
+  const lower = text.toLowerCase();
+  let goodsAmount: number | null = null;
+  let paidAmount: number | null = null;
+
+  for (const n of numbers) {
+    const after = lower.slice(n.end, Math.min(lower.length, n.end + 32));
+    const before = lower.slice(Math.max(0, n.start - 20), n.start);
+    const looksPaid =
+      /\b(?:diye|diya|wapas|vapas|jama|paid|gave|दिए|दिया|वापस|जमा)\b/.test(after) ||
+      /\b(?:paid|jama|जमा)\b/.test(before);
+    const looksGoods =
+      /\b(?:ka\s+saaman|ka\s+saman|saaman|saman|udhaar|udhar|का\s+सामान|सामान|समान|उधार|goods)\b/.test(
+        after,
+      ) || /\b(?:goods|saaman|सामान)\b/.test(before);
+
+    if (looksGoods && goodsAmount === null) {
+      goodsAmount = n.value;
+    } else if (looksPaid && paidAmount === null) {
+      paidAmount = n.value;
+    }
+  }
+
+  if (goodsAmount === null) goodsAmount = numbers[0].value;
+  if (paidAmount === null) {
+    const other = numbers.find((n) => n.value !== goodsAmount) ?? numbers[1];
+    paidAmount = other ? other.value : 0;
+  }
+
+  return { amount: goodsAmount, paid: paidAmount };
+}
+
+export function parseUtteranceLocal(
+  rawTranscript: string,
+  options?: {
+    hasPendingConfirmation?: boolean;
+    speechConfidence?: number;
+  },
+): NluResult {
+  const transcript = rawTranscript.trim();
+  const speechConf =
+    options?.speechConfidence && options.speechConfidence > 0
+      ? options.speechConfidence
+      : 0.92;
+
+  if (!transcript) {
+    return {
+      intent: 'unknown',
+      customer: null,
+      amount: null,
+      paid: null,
+      confidence: 0,
+    };
+  }
+
+  const cleanedConfirm = transcript.replace(/[.,!?।]+$/g, '').trim();
+  if (options?.hasPendingConfirmation) {
+    if (NO_PATTERNS.test(cleanedConfirm) || PENDING_REJECT_REGEX.test(cleanedConfirm)) {
+      return {
+        intent: 'confirm_no',
+        customer: null,
+        amount: null,
+        paid: null,
+        confidence: Math.min(0.98, speechConf),
+      };
+    }
+    if (YES_PATTERNS.test(cleanedConfirm) || PENDING_CONFIRM_REGEX.test(cleanedConfirm)) {
+      return {
+        intent: 'confirm_yes',
+        customer: null,
+        amount: null,
+        paid: null,
+        confidence: Math.min(0.98, speechConf),
+      };
+    }
+  }
+
+  const normalizedTranscript = normalizeNumberWords(transcript);
+  const { first, second } = splitCompoundUtterance(normalizedTranscript);
+  const lower = first.toLowerCase();
+  const numbers = extractNumbers(first);
+  const timeCandidates = extractTimeAmountCandidates(first);
+
+  let intent: IntentType = 'unknown';
+
+  const hasUndo = includesAny(lower, UNDO_KEYWORDS);
+  const hasOverdue = includesAny(lower, OVERDUE_KEYWORDS);
+  const hasHistory = includesAny(lower, HISTORY_KEYWORDS);
+  const hasBalance = includesAny(lower, BALANCE_KEYWORDS);
+  const hasGoods = includesAny(lower, GOODS_KEYWORDS);
+  const hasPayment = includesAny(lower, PAYMENT_KEYWORDS);
+  const isQuestion = /[?]|kitna|kitne|kya|kaun|kon|कितना|कितने|क्या|कौन/.test(lower);
+
+  if (hasUndo) {
+    intent = 'undo';
+  } else if (hasOverdue) {
+    intent = 'overdue_list';
+  } else if (hasHistory) {
+    intent = 'history';
+  } else if (hasBalance && !hasGoods && !hasPayment) {
+    intent = 'ask_balance';
+  } else if (hasGoods) {
+    intent = 'record_entry';
+  } else if (hasPayment && !hasGoods) {
+    intent = 'payment_received';
+  } else if (isQuestion && numbers.length === 0) {
+    intent = 'ask_balance';
+  } else if (numbers.length > 0) {
+    // e.g. "Sharma ji 200" or "Sharma ji ke 200"
+    intent = 'record_entry';
+  }
+
+  const customer =
+    intent === 'overdue_list' ? null : extractCustomerCandidate(first, numbers);
+
+  if (intent === 'overdue_list') {
+    const days = numbers[0]?.value ?? 30;
+    return {
+      intent,
+      customer: null,
+      amount: null,
+      paid: null,
+      days,
+      confidence: Math.min(0.95, speechConf),
+      secondPart: second,
+    };
+  }
+
+  if (intent === 'history') {
+    const count = numbers[0]?.value ?? 5;
+    const confidence = customer ? Math.min(0.94, speechConf) : 0.45;
+    return {
+      intent,
+      customer,
+      amount: null,
+      paid: null,
+      count,
+      confidence,
+      secondPart: second,
+    };
+  }
+
+  if (intent === 'undo') {
+    return {
+      intent,
+      customer,
+      amount: null,
+      paid: null,
+      confidence: Math.min(0.95, speechConf),
+      secondPart: second,
+    };
+  }
+
+  if (intent === 'ask_balance') {
+    const confidence = customer ? Math.min(0.95, speechConf) : 0.45;
+    return {
+      intent,
+      customer,
+      amount: null,
+      paid: null,
+      confidence,
+      secondPart: second,
+    };
+  }
+
+  if (intent === 'record_entry' || intent === 'payment_received') {
+    const { amount, paid } = assignAmounts(first, numbers, intent);
+    // Keep speechConf when customer is present so missing-amount triggers "Kitne rupaye? 275 ya 345?" + number pad
+    const confidence = customer ? Math.min(0.95, speechConf) : 0.42;
+
+    return {
+      intent,
+      customer,
+      amount,
+      paid,
+      confidence,
+      secondPart: second,
+      timeAmountCandidates: amount === null && paid === null ? timeCandidates : null,
+    };
+  }
+
+  return {
+    intent: 'unknown',
+    customer: null,
+    amount: null,
+    paid: null,
+    confidence: speechConf,
+    secondPart: second,
+  };
+}
+
+function getConfiguredGeminiKey(): string | null {
+  try {
+    const envKey = (import.meta as unknown as { env?: Record<string, string> })?.env
+      ?.VITE_GEMINI_API_KEY;
+    if (envKey) return envKey;
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem('bolo_muneem_gemini_key');
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+/**
+ * Primary NLU entry point: calls Gemini JSON extraction if an API key is configured,
+ * otherwise runs the local Hinglish + Devanagari NLU parser (and falls back to it on network error).
+ */
+export async function parseUtteranceWithLLM(
+  transcript: string,
+  customers: Customer[],
+  options?: {
+    hasPendingConfirmation?: boolean;
+    speechConfidence?: number;
+  },
+): Promise<NluResult> {
+  // Fast path for simple yes/no confirmation
+  const local = parseUtteranceLocal(transcript, options);
+  if (local.intent === 'confirm_yes' || local.intent === 'confirm_no') {
+    return local;
+  }
+
+  const apiKey = getConfiguredGeminiKey();
+  if (!apiKey) {
+    return local;
+  }
+
+  try {
+    const customerList = customers.map((c) => `${c.name} (${c.nameHi})`).join(', ');
+    const prompt = `You are the NLU engine for "Bolo Muneem", an Indian kirana udhaar ledger.
+Existing customers: [${customerList}].
+Pending confirmation active: ${Boolean(options?.hasPendingConfirmation)}.
+
+Parse the shopkeeper's Hinglish/Hindi/English transcript into JSON with fields:
+{
+  "intent": "record_entry" | "ask_balance" | "overdue_list" | "history" | "payment_received" | "undo" | "confirm_yes" | "confirm_no" | "unknown",
+  "customer": string | null,
+  "amount": number | null,
+  "paid": number | null,
+  "confidence": number (0 to 1),
+  "count": number | null,
+  "days": number | null,
+  "secondPart": string | null
+}
+
+Indian numbers: dedh sau=150, dhai sau=250, sawa do sau=225, paune teen sau=275, saade teen sau=350, do hazaar=2000.
+If two intents are spoken at once, parse the first into the main fields and put the remaining clause in "secondPart".
+Transcript: ${JSON.stringify(transcript)}`;
+
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
+        apiKey,
+      )}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0.1,
+          },
+        }),
+      },
+    );
+
+    if (!res.ok) return local;
+    const data = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!rawJson) return local;
+    const parsed = JSON.parse(rawJson) as Partial<NluResult>;
+    if (!parsed.intent) return local;
+
+    const speechConf =
+      options?.speechConfidence && options.speechConfidence > 0
+        ? options.speechConfidence
+        : 0.92;
+
+    return {
+      intent: parsed.intent,
+      customer: parsed.customer ?? local.customer,
+      amount: typeof parsed.amount === 'number' ? parsed.amount : local.amount,
+      paid: typeof parsed.paid === 'number' ? parsed.paid : local.paid,
+      confidence: Math.min(
+        speechConf,
+        typeof parsed.confidence === 'number' ? parsed.confidence : local.confidence,
+      ),
+      count: parsed.count ?? local.count,
+      days: parsed.days ?? local.days,
+      secondPart: parsed.secondPart ?? local.secondPart,
+    };
+  } catch {
+    return local;
+  }
+}
