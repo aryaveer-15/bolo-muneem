@@ -11,7 +11,7 @@ import { Customer, LedgerEntry } from '../types';
 import {
   buildWhatsAppReminderUrl,
   getCustomerHistory,
-  getDaysPending,
+  getOverdueDaysForCustomer,
 } from '../services/ledgerStore';
 import { formatEntryDate } from '../utils/dateFormat';
 import { formatRupees } from '../services/chatEngine';
@@ -35,7 +35,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   const selectedCustomer = customers.find((c) => c.id === selectedCustomerId) ?? null;
   const totalOutstanding = customers.reduce((sum, c) => sum + Math.max(0, c.balance), 0);
   const overdueCount = customers.filter(
-    (c) => c.balance > 0 && getDaysPending(c.lastEntryDate) > 30,
+    (c) => c.balance > 0 && getOverdueDaysForCustomer(c, entries) > 30,
   ).length;
 
   if (selectedCustomer) {
@@ -80,9 +80,11 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               )}
           </div>
           <div style={{ textAlign: 'right' }}>
-            <div style={{ fontSize: 12, opacity: 0.88 }}>कुल बाकी / Kul Baaki</div>
+            <div style={{ fontSize: 12, opacity: 0.88 }}>
+              {selectedCustomer.balance < 0 ? 'एडवांस जमा / Advance' : 'कुल बाकी / Kul Baaki'}
+            </div>
             <div style={{ fontSize: 24, fontWeight: 700 }}>
-              ₹{formatRupees(selectedCustomer.balance)}
+              ₹{formatRupees(Math.abs(selectedCustomer.balance))}
             </div>
           </div>
         </div>
@@ -276,7 +278,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
       ) : (
         sortedCustomers.map((cust) => {
           const dt = formatEntryDate(cust.lastEntryDate);
-          const days = getDaysPending(cust.lastEntryDate);
+          const days = getOverdueDaysForCustomer(cust, entries);
           const isOverdue = cust.balance > 0 && days > 30;
           const overLimit =
             typeof cust.creditLimit === 'number' &&
@@ -321,7 +323,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                         color: cust.balance > 0 ? 'var(--danger)' : '#1b5e20',
                       }}
                     >
-                      ₹{formatRupees(cust.balance)}
+                      {cust.balance < 0
+                        ? `एडवांस ₹${formatRupees(Math.abs(cust.balance))}`
+                        : `₹${formatRupees(cust.balance)}`}
                     </div>
                     {isOverdue && (
                       <span className="days-pill" style={{ display: 'inline-block' }}>

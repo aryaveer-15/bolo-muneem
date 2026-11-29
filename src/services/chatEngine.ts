@@ -128,22 +128,91 @@ function maybePromptSecondPart(
   };
 }
 
+function formatSavedBalanceReply(
+  customerName: string,
+  customerNameHi: string,
+  newBalance: number,
+  isPaymentOnly: boolean,
+): { textHi: string; textRoman: string; speakText: string } {
+  const prefixHi = isPaymentOnly ? 'जमा लिख लिया!' : 'लिख लिया!';
+  const prefixRoman = isPaymentOnly ? 'Jama likh liya!' : 'Likh liya!';
+  if (newBalance < 0) {
+    const adv = Math.abs(newBalance);
+    return {
+      textHi: `${prefixHi} ${customerNameHi} का एडवांस ₹${formatRupees(adv)} जमा है।`,
+      textRoman: `${prefixRoman} ${customerName} ka Advance ₹${adv} jama hai.`,
+      speakText: `${prefixHi} ${customerNameHi} का एडवांस ${formatRupees(adv)} रुपये जमा है।`,
+    };
+  }
+  return {
+    textHi: `${prefixHi} ${customerNameHi} का नया बाकी: ${formatRupees(newBalance)} रुपये।`,
+    textRoman: `${prefixRoman} ${customerName} ka naya baaki: ${newBalance} rupaye.`,
+    speakText: `${prefixHi} ${customerNameHi} का नया बाकी ${formatRupees(newBalance)} रुपये है।`,
+  };
+}
+
 function buildPickAmountPrompt(
   customer: Customer,
-  mode: 'credit' | 'payment' | 'limit',
-  candidates: [number, number] | null | undefined,
+  mode: 'credit' | 'sanity_goods' | 'credit_paid' | 'payment' | 'limit',
+  candidates: number[] | null | undefined,
   secondPart: string | null,
   state: EngineState,
   preservedPaid = 0,
+  preservedGoods = 0,
+  sanityWarned = false,
 ): EngineOutput {
-  const [a, b] = candidates ?? [275, 345];
-  const askSaaman = mode === 'credit' && preservedPaid > 0;
-  const textHi = askSaaman
-    ? `कितने का सामान? ${a} या ${b}?`
-    : `कितने रुपये? ${a} या ${b}?`;
-  const textRoman = askSaaman
-    ? `Kitne ka saaman? ${a} ya ${b}?`
-    : `Kitne rupaye? ${a} ya ${b}?`;
+  const list = Array.from(new Set(candidates ?? []))
+    .filter((n) => Number.isFinite(n) && n > 0)
+    .sort((a, b) => a - b);
+
+  const askGoodsPrompt = mode === 'sanity_goods' || (mode === 'credit' && preservedPaid > 0);
+  const askPaidPrompt = mode === 'credit_paid' || mode === 'payment';
+
+  const prefixHi = askGoodsPrompt
+    ? 'कितने का सामान?'
+    : askPaidPrompt
+      ? 'कितने दिए?'
+      : 'कितने रुपये?';
+  const prefixRoman = askGoodsPrompt
+    ? 'Kitne ka saaman?'
+    : askPaidPrompt
+      ? 'Kitne diye?'
+      : 'Kitne rupaye?';
+
+  const suffixHi =
+    list.length >= 2
+      ? ` ${list.slice(0, -1).join(', ')} या ${list[list.length - 1]}?`
+      : list.length === 1
+        ? ` ${list[0]}?`
+        : '';
+  const suffixRoman =
+    list.length >= 2
+      ? ` ${list.slice(0, -1).join(', ')} ya ${list[list.length - 1]}?`
+      : list.length === 1
+        ? ` ${list[0]}?`
+        : '';
+
+  const textHi = `${prefixHi}${suffixHi}`;
+  const textRoman = `${prefixRoman}${suffixRoman}`;
+
+  const actions: ChatActionButton[] = list.map((val) => ({
+    id: `amt-${val}-${Date.now()}`,
+    labelHi: `₹${formatRupees(val)}`,
+    labelRoman: `${val} rupaye`,
+    variant: 'choice',
+    payload: { type: 'pick_amount', value: String(val) },
+  }));
+
+  if (mode === 'credit_paid') {
+    actions.push({
+      id: `amt-0-${Date.now()}`,
+      labelHi: '₹0 (कुछ नहीं दिया)',
+      labelRoman: '0 diye',
+      variant: 'choice',
+      payload: { type: 'pick_amount', value: '0' },
+    });
+  }
+
   const msg: ChatMessage = {
     id: makeMsgId(),
     sender: 'bot',
@@ -151,22 +220,8 @@ function buildPickAmountPrompt(
     textRoman,
     timestamp: nowTimeIso(),
     showInlineNumpad: true,
-    actions: [
-      {
-        id: `amt-${a}-${Date.now()}`,
-        labelHi: `₹${formatRupees(a)}`,
-        labelRoman: `${a} rupaye`,
-        variant: 'choice',
-        payload: { type: 'pick_amount', value: String(a) },
-      },
-      {
-        id: `amt-${b}-${Date.now()}`,
-        labelHi: `₹${formatRupees(b)}`,
-        labelRoman: `${b} rupaye`,
-        variant: 'choice',
-        payload: { type: 'pick_amount', value: String(b) },
-      },
-    ],
+    allowZeroNumpad: mode === 'credit_paid',
+    actions: actions.length > 0 ? actions : undefined,
   };
   msg.speakText = textHi;
   return {
@@ -180,6 +235,8 @@ function buildPickAmountPrompt(
         customerNameHi: customer.nameHi,
         mode,
         preservedPaid,
+        preservedGoods,
+        sanityWarned,
         secondPart,
       },
     },
@@ -193,8 +250,9 @@ function buildSanityFailureOutput(
   customer: Customer,
   mode: 'credit' | 'payment' | 'limit',
   state: EngineState,
+  secondPart: string | null = null,
 ): EngineOutput {
-  const msg: ChatMessage = {
+  const warnMsg: ChatMessage = {
     id: makeMsgId(),
     sender: 'bot',
     textHi: 'यह सही नहीं लग रहा, दोबारा बताएँ।',
@@ -202,18 +260,13 @@ function buildSanityFailureOutput(
     timestamp: nowTimeIso(),
     speakText: 'यह सही नहीं लग रहा, दोबारा बताएँ।',
   };
+  const nextMode = mode === 'credit' ? 'sanity_goods' : mode;
+  const promptOut = buildPickAmountPrompt(customer, nextMode, [], secondPart, state, 0, 0, true);
   return {
-    nextState: {
-      ...state,
-      pending: null,
-    },
-    botMessages: [msg],
-    autoSpeakText: msg.speakText ?? null,
-    openFallbackPicker: true,
-    fallbackCustomerId: customer.id,
-    fallbackMode: mode,
-    fallbackBannerHi: 'यह सही नहीं लग रहा, दोबारा बताएँ।',
-    fallbackBannerRoman: 'Yeh sahi nahi lag raha, dobara batayein.',
+    nextState: promptOut.nextState,
+    botMessages: [warnMsg, ...promptOut.botMessages],
+    autoSpeakText: warnMsg.speakText ?? null,
+    openFallbackPicker: false,
   };
 }
 
@@ -225,7 +278,7 @@ function buildConfirmationForCustomer(
   const secondPart = nlu.secondPart ?? null;
 
   if (nlu.intent === 'record_entry') {
-    if (nlu.amount === null || nlu.amount <= 0 || nlu.timeAmountCandidates) {
+    if (nlu.amount === null || nlu.amount <= 0) {
       return buildPickAmountPrompt(
         customer,
         'credit',
@@ -233,6 +286,19 @@ function buildConfirmationForCustomer(
         secondPart,
         state,
         nlu.paid ?? 0,
+        0,
+      );
+    }
+
+    if (nlu.paid === null || (nlu.timeAmountCandidates !== null && nlu.timeAmountCandidates !== undefined)) {
+      return buildPickAmountPrompt(
+        customer,
+        'credit_paid',
+        nlu.timeAmountCandidates,
+        secondPart,
+        state,
+        0,
+        nlu.amount,
       );
     }
 
@@ -240,9 +306,9 @@ function buildConfirmationForCustomer(
     const paid = nlu.paid ?? 0;
     const projectedBalance = customer.balance + goods - paid;
 
-    // Sanity checks before confirmation: amount < 10, paid > goods, or negative balance
-    if (goods < 10 || paid > goods || projectedBalance < 0) {
-      return buildSanityFailureOutput(customer, 'credit', state);
+    // Sanity check: only amount < 10, and at most once per entry
+    if (!nlu.skipSanityCheck && goods < 10) {
+      return buildSanityFailureOutput(customer, 'credit', state, secondPart);
     }
 
     const net = goods - paid;
@@ -260,13 +326,29 @@ function buildConfirmationForCustomer(
       ? ` Limit ${customer.creditLimit} hai, ye ${projectedBalance} ho jayega.`
       : '';
 
+    let effectHi = `${formatRupees(net)} बाकी।`;
+    let effectRoman = `${net} baaki.`;
+    if (paid > goods) {
+      const excess = paid - goods;
+      if (projectedBalance >= 0) {
+        effectHi = `पुराना बाकी ${formatRupees(excess)} कम होगा। नया बाकी: ${formatRupees(
+          projectedBalance,
+        )}।`;
+        effectRoman = `Purana baaki ${excess} kam hoga. Naya baaki: ${projectedBalance}.`;
+      } else {
+        const advance = Math.abs(projectedBalance);
+        effectHi = `एडवांस ₹${formatRupees(advance)} जमा होगा।`;
+        effectRoman = `Advance ₹${advance} jama hoga.`;
+      }
+    }
+
     const msg: ChatMessage = {
       id: makeMsgId(),
       sender: 'bot',
       textHi: `${customer.nameHi}: ${formatRupees(goods)} का सामान, ${formatRupees(
         paid,
-      )} दिए। ${formatRupees(net)} बाकी।${limitWarnHi} सही है?`,
-      textRoman: `${customer.name}: ${goods} ka saaman, ${paid} diye. ${net} baaki.${limitWarnRoman} Sahi hai?`,
+      )} दिए। ${effectHi}${limitWarnHi} सही है?`,
+      textRoman: `${customer.name}: ${goods} ka saaman, ${paid} diye. ${effectRoman}${limitWarnRoman} Sahi hai?`,
       timestamp: nowTimeIso(),
       actions: buildYesNoActions('confirm_pending'),
     };
@@ -294,7 +376,7 @@ function buildConfirmationForCustomer(
 
   if (nlu.intent === 'payment_received') {
     const paid = nlu.paid ?? nlu.amount ?? 0;
-    if (paid <= 0 || nlu.timeAmountCandidates) {
+    if (paid <= 0 || (nlu.timeAmountCandidates !== null && nlu.timeAmountCandidates !== undefined)) {
       return buildPickAmountPrompt(
         customer,
         'payment',
@@ -306,18 +388,25 @@ function buildConfirmationForCustomer(
 
     const projected = customer.balance - paid;
 
-    // Sanity checks before confirmation: amount < 10 or negative balance
-    if (paid < 10 || projected < 0) {
-      return buildSanityFailureOutput(customer, 'payment', state);
+    // Sanity check: only amount < 10, and at most once per entry
+    if (!nlu.skipSanityCheck && paid < 10) {
+      return buildSanityFailureOutput(customer, 'payment', state, secondPart);
     }
+
+    const payEffectHi =
+      projected < 0
+        ? `एडवांस ₹${formatRupees(Math.abs(projected))} जमा होगा।`
+        : `नया बाकी: ${formatRupees(projected)} रुपये।`;
+    const payEffectRoman =
+      projected < 0
+        ? `Advance ₹${Math.abs(projected)} jama hoga.`
+        : `Naya baaki: ${projected}.`;
 
     const msg: ChatMessage = {
       id: makeMsgId(),
       sender: 'bot',
-      textHi: `${customer.nameHi} ने ${formatRupees(paid)} रुपये वापस दिए। नया बाकी: ${formatRupees(
-        projected,
-      )} रुपये। सही है?`,
-      textRoman: `${customer.name} ne ${paid} rupaye wapas diye. Naya baaki: ${projected}. Sahi hai?`,
+      textHi: `${customer.nameHi} ने ${formatRupees(paid)} रुपये वापस दिए। ${payEffectHi} सही है?`,
+      textRoman: `${customer.name} ne ${paid} rupaye wapas diye. ${payEffectRoman} Sahi hai?`,
       timestamp: nowTimeIso(),
       actions: buildYesNoActions('confirm_pending'),
     };
@@ -343,7 +432,7 @@ function buildConfirmationForCustomer(
   }
 
   if (nlu.intent === 'set_limit') {
-    if (nlu.amount === null || nlu.amount <= 0) {
+    if (nlu.amount === null || nlu.amount <= 0 || (nlu.timeAmountCandidates !== null && nlu.timeAmountCandidates !== undefined)) {
       return buildPickAmountPrompt(
         customer,
         'limit',
@@ -353,8 +442,8 @@ function buildConfirmationForCustomer(
       );
     }
 
-    if (nlu.amount < 10) {
-      return buildSanityFailureOutput(customer, 'limit', state);
+    if (!nlu.skipSanityCheck && nlu.amount < 10) {
+      return buildSanityFailureOutput(customer, 'limit', state, secondPart);
     }
 
     const updatedCustomers = setCustomerLimit(state.customers, customer.id, nlu.amount);
@@ -533,6 +622,50 @@ export function processNluResult(nlu: NluResult, state: EngineState): EngineOutp
   }
 
   if (nlu.intent === 'unknown') {
+    if (nlu.customer) {
+      const bareMatch = matchCustomer(nlu.customer, state.customers);
+      if (bareMatch.status === 'exact') {
+        const c = bareMatch.customer;
+        const menuMsg: ChatMessage = {
+          id: makeMsgId(),
+          sender: 'bot',
+          textHi: `${c.nameHi} के लिए क्या?`,
+          textRoman: `${c.name} ke liye kya?`,
+          timestamp: nowTimeIso(),
+          actions: [
+            {
+              id: `bare-bal-${c.id}-${Date.now()}`,
+              labelHi: 'बाकी',
+              labelRoman: 'Balance',
+              variant: 'choice',
+              payload: { type: 'bare_customer_action', value: `${c.id}:balance` },
+            },
+            {
+              id: `bare-hist-${c.id}-${Date.now()}`,
+              labelHi: 'एंट्री',
+              labelRoman: 'Entries',
+              variant: 'choice',
+              payload: { type: 'bare_customer_action', value: `${c.id}:history` },
+            },
+            {
+              id: `bare-pay-${c.id}-${Date.now()}`,
+              labelHi: 'पैसे जमा',
+              labelRoman: 'Payment',
+              variant: 'choice',
+              payload: { type: 'bare_customer_action', value: `${c.id}:payment` },
+            },
+          ],
+          speakText: `${c.nameHi} के लिए क्या करना है? बाकी, एंट्री, या पैसे जमा?`,
+        };
+        return {
+          nextState: { ...state, failureCount: 0, pending: null },
+          botMessages: [menuMsg],
+          autoSpeakText: menuMsg.speakText ?? null,
+          openFallbackPicker: false,
+        };
+      }
+    }
+
     const msg: ChatMessage = {
       id: makeMsgId(),
       sender: 'bot',
@@ -553,7 +686,7 @@ export function processNluResult(nlu: NluResult, state: EngineState): EngineOutp
   // Overdue list doesn't need a customer name
   if (nlu.intent === 'overdue_list') {
     const minDays = nlu.days ?? 30;
-    const items = getOverdueCustomers(state.customers, minDays);
+    const items = getOverdueCustomers(state.customers, state.entries, minDays);
     const overdueMsg: ChatMessage =
       items.length > 0
         ? {
@@ -830,11 +963,10 @@ export function handleAction(
     };
   }
 
-  if (payload.type === 'pick_amount' && state.pending?.kind === 'pick_amount') {
-    const pendingPick = state.pending;
-    const chosenAmt = Number(payload.value ?? '0');
-    const target = state.customers.find((c) => c.id === pendingPick.customerId);
-    if (!target || !Number.isFinite(chosenAmt) || chosenAmt <= 0) {
+  if (payload.type === 'bare_customer_action' && payload.value) {
+    const [custId, op] = payload.value.split(':');
+    const target = state.customers.find((c) => c.id === custId);
+    if (!target) {
       return {
         nextState: state,
         botMessages: [],
@@ -842,20 +974,73 @@ export function handleAction(
         openFallbackPicker: false,
       };
     }
-    const mode = state.pending.mode;
-    const preservedPaid = state.pending.preservedPaid ?? 0;
-    const secondPart = state.pending.secondPart ?? null;
+    if (op === 'balance') {
+      return buildConfirmationForCustomer(
+        target,
+        { intent: 'ask_balance', customer: target.name, amount: null, paid: null, confidence: 0.99 },
+        { ...state, pending: null },
+      );
+    }
+    if (op === 'history') {
+      return buildConfirmationForCustomer(
+        target,
+        { intent: 'history', customer: target.name, amount: null, paid: null, count: 5, confidence: 0.99 },
+        { ...state, pending: null },
+      );
+    }
+    if (op === 'payment') {
+      return buildPickAmountPrompt(target, 'payment', [], null, { ...state, pending: null });
+    }
+  }
+
+  if (payload.type === 'pick_amount' && state.pending?.kind === 'pick_amount') {
+    const pendingPick = state.pending;
+    const chosenAmt = Number(payload.value ?? '0');
+    const target = state.customers.find((c) => c.id === pendingPick.customerId);
+    const mode = pendingPick.mode;
+    const allowZero = mode === 'credit_paid';
+    if (!target || !Number.isFinite(chosenAmt) || (allowZero ? chosenAmt < 0 : chosenAmt <= 0)) {
+      return {
+        nextState: state,
+        botMessages: [],
+        autoSpeakText: null,
+        openFallbackPicker: false,
+      };
+    }
+
+    if (mode === 'sanity_goods') {
+      return buildPickAmountPrompt(
+        target,
+        'credit_paid',
+        [],
+        pendingPick.secondPart ?? null,
+        { ...state, pending: null },
+        0,
+        chosenAmt,
+        true,
+      );
+    }
+
+    const preservedPaid = pendingPick.preservedPaid ?? 0;
+    const preservedGoods = pendingPick.preservedGoods ?? 0;
+    const secondPart = pendingPick.secondPart ?? null;
     const syntheticNlu: NluResult = {
       intent:
-        mode === 'credit'
+        mode === 'credit' || mode === 'credit_paid'
           ? 'record_entry'
           : mode === 'limit'
             ? 'set_limit'
             : 'payment_received',
       customer: target.name,
-      amount: chosenAmt,
-      paid: mode === 'payment' ? chosenAmt : preservedPaid,
+      amount: mode === 'credit_paid' ? preservedGoods : chosenAmt,
+      paid:
+        mode === 'payment' || mode === 'credit_paid'
+          ? chosenAmt
+          : mode === 'limit'
+            ? 0
+            : preservedPaid,
       confidence: 0.99,
+      skipSanityCheck: Boolean(pendingPick.sanityWarned),
       secondPart,
     };
     return buildConfirmationForCustomer(target, syntheticNlu, {
@@ -949,13 +1134,14 @@ export function handleAction(
         goodsAmount,
         paidAmount,
       });
+      const savedCopy = formatSavedBalanceReply(customerName, customerNameHi, applied.newBalance, false);
       const savedMsg: ChatMessage = {
         id: makeMsgId(),
         sender: 'bot',
-        textHi: `लिख लिया! ${customerNameHi} का नया बाकी: ${formatRupees(applied.newBalance)} रुपये।`,
-        textRoman: `Likh liya! ${customerName} ka naya baaki: ${applied.newBalance} rupaye.`,
+        textHi: savedCopy.textHi,
+        textRoman: savedCopy.textRoman,
         timestamp: nowTimeIso(),
-        speakText: `लिख लिया। ${customerNameHi} का नया बाकी ${formatRupees(applied.newBalance)} रुपये है।`,
+        speakText: savedCopy.speakText,
       };
       const second = maybePromptSecondPart(secondPart);
       return {
@@ -1010,13 +1196,14 @@ export function handleAction(
         goodsAmount: 0,
         paidAmount,
       });
+      const savedCopy = formatSavedBalanceReply(customerName, customerNameHi, applied.newBalance, true);
       const savedMsg: ChatMessage = {
         id: makeMsgId(),
         sender: 'bot',
-        textHi: `जमा लिख लिया! ${customerNameHi} का नया बाकी: ${formatRupees(applied.newBalance)} रुपये।`,
-        textRoman: `Jama likh liya! ${customerName} ka naya baaki: ${applied.newBalance} rupaye.`,
+        textHi: savedCopy.textHi,
+        textRoman: savedCopy.textRoman,
         timestamp: nowTimeIso(),
-        speakText: `जमा लिख लिया। ${customerNameHi} का नया बाकी ${formatRupees(applied.newBalance)} रुपये है।`,
+        speakText: savedCopy.speakText,
       };
       const second = maybePromptSecondPart(secondPart);
       return {
@@ -1066,17 +1253,14 @@ export function handleAction(
         goodsAmount: inner.goodsAmount,
         paidAmount: inner.paidAmount,
       });
+      const savedCopy = formatSavedBalanceReply(inner.customerName, inner.customerNameHi, applied.newBalance, false);
       const savedMsg: ChatMessage = {
         id: makeMsgId(),
         sender: 'bot',
-        textHi: `लिख लिया! ${inner.customerNameHi} का नया बाकी: ${formatRupees(
-          applied.newBalance,
-        )} रुपये।`,
-        textRoman: `Likh liya! ${inner.customerName} ka naya baaki: ${applied.newBalance} rupaye.`,
+        textHi: savedCopy.textHi,
+        textRoman: savedCopy.textRoman,
         timestamp: nowTimeIso(),
-        speakText: `लिख लिया। ${inner.customerNameHi} का नया बाकी ${formatRupees(
-          applied.newBalance,
-        )} रुपये है।`,
+        speakText: savedCopy.speakText,
       };
       const second = maybePromptSecondPart(secondPart);
       return {
@@ -1096,17 +1280,14 @@ export function handleAction(
         goodsAmount: 0,
         paidAmount: inner.paidAmount,
       });
+      const savedCopy = formatSavedBalanceReply(inner.customerName, inner.customerNameHi, applied.newBalance, true);
       const savedMsg: ChatMessage = {
         id: makeMsgId(),
         sender: 'bot',
-        textHi: `जमा लिख लिया! ${inner.customerNameHi} का नया बाकी: ${formatRupees(
-          applied.newBalance,
-        )} रुपये।`,
-        textRoman: `Jama likh liya! ${inner.customerName} ka naya baaki: ${applied.newBalance} rupaye.`,
+        textHi: savedCopy.textHi,
+        textRoman: savedCopy.textRoman,
         timestamp: nowTimeIso(),
-        speakText: `जमा लिख लिया। ${inner.customerNameHi} का नया बाकी ${formatRupees(
-          applied.newBalance,
-        )} रुपये है।`,
+        speakText: savedCopy.speakText,
       };
       const second = maybePromptSecondPart(secondPart);
       return {

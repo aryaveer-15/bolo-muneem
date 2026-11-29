@@ -96,9 +96,6 @@ const HISTORY_KEYWORDS = [
   'entries',
   'entry',
   'history',
-  'hisab',
-  'hisaab',
-  'khata',
   'pichhli',
   'pichhle',
   'pichli',
@@ -106,33 +103,57 @@ const HISTORY_KEYWORDS = [
   'purani entry',
   'एंट्री',
   'एंट्रीज',
-  'हिसाब',
-  'खाता',
   'पिछली',
   'पिछले',
-  'रिकॉर्ड',
 ];
 
 const BALANCE_KEYWORDS = [
+  'kitna hisaab baaki',
+  'kitna hisab baaki',
   'kitna baaki',
   'kitne baaki',
   'kitna baki',
   'kitne baki',
   'kitna udhaar',
   'kitna udhar',
+  'kitna udhaari',
   'kitne paise',
   'kitna paisa',
   'balance',
   'baaki hai',
   'baki hai',
+  'baaki',
+  'baki',
+  'bakaya',
+  'hisaab',
+  'hisab',
+  'udhaar',
+  'udhar',
+  'udhaari',
+  'udhaari',
   'kitna dena',
   'kitna lena',
+  'dena hai',
+  'कितना हिसाब बाकी',
+  'हिसाब बाकी',
   'कितना बाकी',
   'कितने बाकी',
   'कितना उधार',
+  'कितना उधर',
+  'कितना उधारी',
+  'कितना देना',
+  'कितना लेना',
   'कितने पैसे',
   'बैलेंस',
   'बाकी है',
+  'बाकी',
+  'बकाया',
+  'हिसाब',
+  'उधार',
+  'उधर',
+  'उधारी',
+  'देना है',
+  'देना',
 ];
 
 const GOODS_KEYWORDS = [
@@ -165,6 +186,8 @@ const GOODS_KEYWORDS = [
   'लेकर',
   'खरीदा',
   'उधार',
+  'उधर',
+  'उधारी',
   'लिख',
   'लिखो',
   'चढ़ा',
@@ -452,14 +475,14 @@ function assignAmounts(
 ): {
   amount: number | null;
   paid: number | null;
-  unresolvedTimeCandidates: [number, number] | null;
+  unresolvedTimeCandidates: number[] | null;
 } {
   if (intent === 'payment_received') {
     if (timeTokens.length > 0) {
       return {
         amount: null,
         paid: null,
-        unresolvedTimeCandidates: timeTokens[0].candidates ?? [275, 345],
+        unresolvedTimeCandidates: timeTokens[0].candidates ?? [],
       };
     }
     const val = numbers[0]?.value ?? null;
@@ -489,7 +512,7 @@ function assignAmounts(
   // If a time-like or date-like token appeared, it occupies its slot (default: goods),
   // so NEVER move remaining/paid numbers into the goods slot and NEVER confirm blindly.
   if (timeTokens.length > 0) {
-    const candidates = timeTokens[0].candidates ?? [275, 345];
+    const candidates = timeTokens[0].candidates ?? [];
     const timeSlot = classifyNumberSlot(lower, timeTokens[0].start, timeTokens[0].end);
 
     if (timeSlot === 'paid' && goodsAmount !== null) {
@@ -599,7 +622,6 @@ export function parseUtteranceLocal(
   const hasBalance = includesAny(lower, BALANCE_KEYWORDS);
   const hasGoods = includesAny(lower, GOODS_KEYWORDS);
   const hasPayment = includesAny(lower, PAYMENT_KEYWORDS);
-  const isQuestion = /[?]|kitna|kitne|kya|kaun|kon|कितना|कितने|क्या|कौन/.test(lower);
 
   if (hasUndo) {
     intent = 'undo';
@@ -611,23 +633,39 @@ export function parseUtteranceLocal(
     intent = 'set_limit';
   } else if (hasHistory) {
     intent = 'history';
-  } else if (hasBalance && !hasGoods && !hasPayment) {
+  } else if (hasBalance && numbers.length === 0 && !hasPayment && !includesAny(lower, ['saaman', 'saman', 'liya', 'liye', 'lekar', 'kharida', 'likh', 'सामान', 'समान', 'लिया', 'लिए', 'लेकर', 'खरीदा', 'लिख', 'goods', 'took', 'bought'])) {
     intent = 'ask_balance';
   } else if (hasGoods) {
     intent = 'record_entry';
-  } else if (hasPayment && !hasGoods) {
+  } else if (hasPayment) {
     intent = 'payment_received';
-  } else if (isQuestion && numbers.length === 0) {
+  } else if (hasBalance) {
     intent = 'ask_balance';
   } else if (numbers.length > 0) {
     // e.g. "Sharma ji 200" or "Sharma ji ke 200"
     intent = 'record_entry';
   }
 
-  const customer =
-    intent === 'overdue_list' || intent === 'dues_list'
-      ? null
-      : extractCustomerCandidate(first, numbers);
+  let customer: string | null = null;
+  if (intent !== 'overdue_list' && intent !== 'dues_list') {
+    if (intent === 'unknown') {
+      // Only allow short bare customer-name phrases (1-3 words, no sentence/question words)
+      const tokens = first
+        .replace(/[?,!.।]+/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+      const hasNonNameQuestion =
+        /(?:kya|kyun|kab|kahan|kaise|kaun|kon|abhi|टाइम|क्या|क्यों|कब|कहाँ|कैसे|कौन|अभी|जाने)/i.test(
+          first,
+        );
+      if (tokens.length >= 1 && tokens.length <= 3 && !hasNonNameQuestion && numbers.length === 0) {
+        customer = extractCustomerCandidate(first, numbers);
+      }
+    } else {
+      customer = extractCustomerCandidate(first, numbers);
+    }
+  }
 
   if (intent === 'overdue_list') {
     const days = numbers[0]?.value ?? 30;
@@ -654,7 +692,7 @@ export function parseUtteranceLocal(
   }
 
   if (intent === 'set_limit') {
-    const limitAmt = numbers[0]?.value ?? null;
+    const limitAmt = timeTokens.length > 0 ? null : (numbers[0]?.value ?? null);
     return {
       intent,
       customer,
@@ -727,7 +765,7 @@ export function parseUtteranceLocal(
 
   return {
     intent: 'unknown',
-    customer: null,
+    customer,
     amount: null,
     paid: null,
     confidence: speechConf,

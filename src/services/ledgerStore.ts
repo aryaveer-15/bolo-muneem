@@ -339,8 +339,51 @@ export function getDaysPending(isoDate: string, now = new Date()): number {
   return Math.floor(diffMs / (1000 * 60 * 60 * 24));
 }
 
+export function getOverdueDaysForCustomer(
+  customer: Customer,
+  entries: LedgerEntry[],
+  now = new Date(),
+): number {
+  if (customer.balance <= 0) return 0;
+
+  const custEntries = entries
+    .filter((e) => e.customerId === customer.id)
+    .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+
+  if (custEntries.length === 0) {
+    return getDaysPending(customer.lastEntryDate, now);
+  }
+
+  // FIFO debt queue: oldest unpaid credits are cleared first by excess payments
+  const debts: Array<{ date: string; net: number }> = [];
+  for (const entry of custEntries) {
+    const net = entry.goodsAmount - entry.paidAmount;
+    if (net > 0) {
+      debts.push({ date: entry.timestamp, net });
+    } else if (net < 0) {
+      let excess = -net;
+      while (excess > 0 && debts.length > 0) {
+        if (debts[0].net <= excess) {
+          excess -= debts[0].net;
+          debts.shift();
+        } else {
+          debts[0].net -= excess;
+          excess = 0;
+        }
+      }
+    }
+  }
+
+  if (debts.length === 0) {
+    return 0;
+  }
+
+  return getDaysPending(debts[0].date, now);
+}
+
 export function getOverdueCustomers(
   customers: Customer[],
+  entries: LedgerEntry[] = [],
   minDays = 30,
   now = new Date(),
 ): OverdueItem[] {
@@ -351,10 +394,10 @@ export function getOverdueCustomers(
       name: c.name,
       nameHi: c.nameHi,
       amount: c.balance,
-      daysPending: getDaysPending(c.lastEntryDate, now),
+      daysPending: getOverdueDaysForCustomer(c, entries, now),
     }))
     .filter((item) => item.daysPending > minDays)
-    .sort((a, b) => b.daysPending - a.daysPending);
+    .sort((a, b) => b.amount - a.amount);
 }
 
 export function getCustomerHistory(

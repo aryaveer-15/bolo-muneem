@@ -6,8 +6,9 @@ import { formatRupees } from '../services/chatEngine';
 import { speakHindi } from '../services/speechService';
 
 const InlineAmountNumpad: React.FC<{
+  allowZero?: boolean;
   onSubmitAmount: (amount: number) => void;
-}> = ({ onSubmitAmount }) => {
+}> = ({ allowZero = false, onSubmitAmount }) => {
   const [digits, setDigits] = useState('');
   const val = parseInt(digits || '0', 10);
 
@@ -57,8 +58,8 @@ const InlineAmountNumpad: React.FC<{
       <button
         type="button"
         className="action-btn confirm"
-        disabled={val <= 0}
-        onClick={() => val > 0 && onSubmitAmount(val)}
+        disabled={allowZero ? val < 0 : val <= 0}
+        onClick={() => (allowZero ? val >= 0 : val > 0) && onSubmitAmount(val)}
         style={{ width: '100%', minHeight: 46, marginTop: 8 }}
       >
         <span className="action-hi">रकम चुनें (₹{val})</span>
@@ -199,8 +200,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </div>
               )}
 
+              {msg.actionsCancelled && (
+                <div style={{ marginTop: 6, fontSize: 12, fontWeight: 600, color: '#991b1b' }}>
+                  रद्द किया गया • Cancelled
+                </div>
+              )}
+
               {msg.showInlineNumpad && !msg.actionsConsumed && (
                 <InlineAmountNumpad
+                  allowZero={Boolean(msg.allowZeroNumpad)}
                   onSubmitAmount={(amt) =>
                     onActionClick(msg.id, {
                       id: `numpad-${amt}`,

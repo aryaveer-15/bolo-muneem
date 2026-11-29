@@ -29,18 +29,27 @@ const PHRASE_NORMALIZATION_MAP: Record<string, string> = {
   paun: 'paune',
   पौने: 'paune',
   पोने: 'paune',
+  पुने: 'paune',
+  पौना: 'paune',
   // sawa variants
   sawa: 'sawa',
   sava: 'sawa',
+  shava: 'sawa',
   सवा: 'sawa',
+  सावा: 'sawa',
+  सवां: 'sawa',
+  सवाँ: 'sawa',
+  शव: 'sawa',
   // dedh variants
   dedh: 'dedh',
   डेढ़: 'dedh',
   डेढ: 'dedh',
+  देढ़: 'dedh',
   // dhai variants
   dhai: 'dhai',
   adhaai: 'dhai',
   ढाई: 'dhai',
+  ढ़ाई: 'dhai',
   अढ़ाई: 'dhai',
   // saade variants
   saade: 'saade',
@@ -48,6 +57,9 @@ const PHRASE_NORMALIZATION_MAP: Record<string, string> = {
   saadhe: 'saade',
   साढ़े: 'saade',
   साढे: 'saade',
+  साड़े: 'saade',
+  साडे: 'saade',
+  सादे: 'saade',
 };
 
 /**
@@ -81,38 +93,45 @@ export function isTimeOrDateToken(raw: string): boolean {
 }
 
 /**
- * If a transcript has a time-like pattern like "3:45", "3.45", or "3-45"
- * (e.g. Chrome mishearing "paune teen sau"), returns the two most likely
- * rupee interpretations [a, b], e.g. [275, 345].
+ * For a time-like token h:mm (or h.mm / h-mm), returns candidate rupee amounts
+ * sorted ascending and never returns the literal reading h*100+mm:
+ * - h:45 -> [h*100-25, h*100+75] (e.g. 4:45 -> [375, 475], 3:45 -> [275, 375], 12:45 -> [1175, 1275])
+ * - h:15 -> [h*100+25] (e.g. 4:15 -> [425])
+ * - h:30 -> [h*100+50] (e.g. 2:30 -> [250], 1:30 -> [150])
+ * - h:00 -> [h*100]
  */
-export function extractTimeAmountCandidates(text: string): [number, number] | null {
+export function extractTimeAmountCandidates(text: string): number[] | null {
   const normalized = normalizeDevanagariDigits(text);
   const m = normalized.match(/\b(\d{1,2})[:.-](\d{2})\b/);
   if (!m) return null;
   const h = parseInt(m[1], 10);
   const mm = parseInt(m[2], 10);
-  const literal = h * 100 + mm;
 
+  const candidates: number[] = [];
   if (mm === 45) {
-    const pauneVal = (h >= 2 ? h - 1 : h) * 100 + 75;
-    return pauneVal !== literal ? [pauneVal, literal] : [275, 345];
+    const low = h * 100 - 25;
+    const high = h * 100 + 75;
+    if (low > 0) candidates.push(low);
+    if (high > 0) candidates.push(high);
+  } else if (mm === 15) {
+    const val = h * 100 + 25;
+    if (val > 0) candidates.push(val);
+  } else if (mm === 30) {
+    const val = h * 100 + 50;
+    if (val > 0) candidates.push(val);
+  } else if (mm === 0) {
+    const val = h * 100;
+    if (val > 0) candidates.push(val);
   }
-  if (mm === 15) {
-    const sawaVal = h * 100 + 25;
-    return [sawaVal, literal];
-  }
-  if (mm === 30) {
-    const saadeVal = h * 100 + 50;
-    return [saadeVal, literal];
-  }
-  return [275, 345];
+
+  return Array.from(new Set(candidates)).sort((a, b) => a - b);
 }
 
 export interface TimeOrDateToken {
   raw: string;
   start: number;
   end: number;
-  candidates: [number, number] | null;
+  candidates: number[] | null;
 }
 
 export function extractTimeOrDateTokens(text: string): TimeOrDateToken[] {
@@ -372,6 +391,44 @@ export function extractNumbers(text: string): ExtractedNumber[] {
 
       if (next && !next.isTimeOrDate) {
         const unit = getUnitValue(next.norm);
+        // Handle Chrome ASR writing "sawa 200" ("शव 200") for "sawa do sau" (225)
+        if (unit !== null && /^\d+$/.test(next.norm) && unit >= 100) {
+          if (unit < 1000 && unit % 100 === 0) {
+            const baseUnit = unit / 100;
+            const adjusted =
+              mod.kind === 'sawa'
+                ? baseUnit + 0.25
+                : mod.kind === 'saade'
+                  ? baseUnit + 0.5
+                  : baseUnit - 0.25;
+            results.push({
+              value: adjusted * 100,
+              raw: text.slice(t.start, next.end),
+              start: t.start,
+              end: next.end,
+            });
+            i += 2;
+            continue;
+          }
+          if (unit >= 1000 && unit % 1000 === 0) {
+            const baseUnit = unit / 1000;
+            const adjusted =
+              mod.kind === 'sawa'
+                ? baseUnit + 0.25
+                : mod.kind === 'saade'
+                  ? baseUnit + 0.5
+                  : baseUnit - 0.25;
+            results.push({
+              value: adjusted * 1000,
+              raw: text.slice(t.start, next.end),
+              start: t.start,
+              end: next.end,
+            });
+            i += 2;
+            continue;
+          }
+        }
+
         if (unit !== null && nextNext && nextNext.norm in MULTIPLIER_TOKENS) {
           const mult = MULTIPLIER_TOKENS[nextNext.norm];
           const adjusted =

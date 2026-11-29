@@ -83,12 +83,23 @@ export const App: React.FC = () => {
   }, []);
 
   const applyEngineOutput = useCallback(
-    (output: ReturnType<typeof processNluResult>, consumeOldActions = false) => {
+    (
+      output: ReturnType<typeof processNluResult>,
+      consumeOldActions: false | 'consumed' | 'cancelled' = false,
+    ) => {
       setEngineState(output.nextState);
       if (output.botMessages.length > 0 || consumeOldActions) {
         setMessages((prev) => {
           const updated = consumeOldActions
-            ? prev.map((m) => (m.actions ? { ...m, actionsConsumed: true } : m))
+            ? prev.map((m) =>
+                (m.actions || m.showInlineNumpad) && !m.actionsConsumed
+                  ? {
+                      ...m,
+                      actionsConsumed: true,
+                      actionsCancelled: consumeOldActions === 'cancelled',
+                    }
+                  : m,
+              )
             : prev;
           return [...updated, ...output.botMessages];
         });
@@ -128,14 +139,20 @@ export const App: React.FC = () => {
         speechConfidence,
       });
 
-      const wasConfirmationOrAmountPick =
-        Boolean(current.pending) &&
+      const hadPending = Boolean(current.pending);
+      const isPendingResponse =
+        hadPending &&
         (nlu.intent === 'confirm_yes' ||
           nlu.intent === 'confirm_no' ||
           current.pending?.kind === 'pick_amount');
 
       const output = processNluResult(nlu, current);
-      applyEngineOutput(output, wasConfirmationOrAmountPick);
+      const consumeMode = hadPending
+        ? isPendingResponse
+          ? 'consumed'
+          : 'cancelled'
+        : false;
+      applyEngineOutput(output, consumeMode);
 
       if (output.queuedSecondPartToRun) {
         await processTranscript(output.queuedSecondPartToRun, false, 0.95);

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { extractNumbers, normalizeNumberWords } from '../src/utils/numberParser.ts';
+import {
+  extractNumbers,
+  extractTimeAmountCandidates,
+  normalizeNumberWords,
+} from '../src/utils/numberParser.ts';
 import { matchCustomer } from '../src/utils/fuzzyMatch.ts';
 import { createSeedData } from '../src/services/ledgerStore.ts';
 import { parseUtteranceLocal } from '../src/services/nluService.ts';
@@ -71,16 +75,16 @@ test('Indian number words, normalization & time/date non-splitting', () => {
   assert.deepEqual(extractNumbers('28-11 ko 150 diye').map((n) => n.value), [150]);
 });
 
-test('Time-like transcript "3:45" asks "Kitne rupaye? 275 ya 345?" with buttons and number pad', () => {
+test('Time-like transcript "3:45" asks "Kitne rupaye? 275 ya 375?" with buttons and number pad', () => {
   const state = freshState();
   const nlu = parseUtteranceLocal('Sharma ji ne 3:45 ka saaman liya');
   assert.equal(nlu.intent, 'record_entry');
   assert.equal(nlu.customer, 'Sharma ji');
   assert.equal(nlu.amount, null);
-  assert.deepEqual(nlu.timeAmountCandidates, [275, 345]);
+  assert.deepEqual(nlu.timeAmountCandidates, [275, 375]);
 
   const out = processNluResult(nlu, state);
-  assert.ok(out.botMessages[0].textRoman.includes('Kitne rupaye? 275 ya 345?'));
+  assert.ok(out.botMessages[0].textRoman.includes('Kitne rupaye? 275 ya 375?'));
   assert.equal(out.botMessages[0].showInlineNumpad, true);
   assert.equal(out.botMessages[0].actions?.length, 2);
   assert.equal(out.nextState.pending?.kind, 'pick_amount');
@@ -239,35 +243,39 @@ test('New customer flow adds customer and proceeds to entry confirmation', () =>
   assert.equal(step3.nextState.customers.find((c) => c.name === 'Mama ji')?.balance, 200);
 });
 
-test('Sanity checks before confirmation: amount < 10, paid > goods, or negative balance', () => {
+test('Sanity checks before confirmation: amount < 10 warns once; paid > goods adjusts baaki or shows Advance', () => {
   const state = freshState();
 
-  // Amount under 10
+  // Amount under 10 -> keeps customer and shows inline number pad ("Kitne ka saaman?")
   const lowGoods = processNluResult(
     parseUtteranceLocal('Sharma ji ne 5 rupaye ka saaman liya'),
     state,
   );
   assert.ok(lowGoods.botMessages[0].textRoman.includes('Yeh sahi nahi lag raha, dobara batayein'));
-  assert.equal(lowGoods.openFallbackPicker, true);
-  assert.equal(lowGoods.nextState.pending, null);
+  assert.ok(lowGoods.botMessages[1].textRoman.includes('Kitne ka saaman?'));
+  assert.equal(lowGoods.botMessages[1].showInlineNumpad, true);
+  assert.equal(lowGoods.nextState.pending?.kind, 'pick_amount');
 
-  // Paid above goods
-  const paidAbove = processNluResult(
+  // Paid above goods within balance (800): 100 goods, 200 paid -> Purana baaki 100 kam hoga
+  const paidWithin = processNluResult(
     parseUtteranceLocal('Sharma ji ne 100 ka saaman liya, 200 diye'),
     state,
   );
-  assert.ok(paidAbove.botMessages[0].textRoman.includes('Yeh sahi nahi lag raha, dobara batayein'));
-  assert.equal(paidAbove.openFallbackPicker, true);
-  assert.equal(paidAbove.nextState.pending, null);
+  assert.ok(
+    paidWithin.botMessages[0].textRoman.includes(
+      'Sharma ji: 100 ka saaman, 200 diye. Purana baaki 100 kam hoga. Naya baaki: 700. Sahi hai?',
+    ),
+  );
+  assert.equal(paidWithin.nextState.pending?.kind, 'confirm_entry');
 
-  // Negative balance (Sharma ji owes 800, payment 1000 -> -200)
-  const negBal = processNluResult(
+  // Payment exceeding balance (800 -> 1000 paid) -> Advance ₹200 jama hoga (never negative balance)
+  const advPay = processNluResult(
     parseUtteranceLocal('Sharma ji ne 1000 wapas diye'),
     state,
   );
-  assert.ok(negBal.botMessages[0].textRoman.includes('Yeh sahi nahi lag raha, dobara batayein'));
-  assert.equal(negBal.openFallbackPicker, true);
-  assert.equal(negBal.nextState.pending, null);
+  assert.ok(advPay.botMessages[0].textRoman.includes('Advance ₹200 jama hoga. Sahi hai?'));
+  assert.ok(!advPay.botMessages[0].textRoman.includes('-200'));
+  assert.equal(advPay.nextState.pending?.kind, 'confirm_payment');
 });
 
 test('Amounts >= 5000 require a second confirmation (Pakka 5000?)', () => {
@@ -327,6 +335,8 @@ test('Unrecognized request shows 3 example chips', () => {
 
 import {
   buildWhatsAppReminderUrl,
+  getOverdueCustomers,
+  getOverdueDaysForCustomer,
   loadLedger,
   saveLedger,
 } from '../src/services/ledgerStore.ts';
@@ -376,7 +386,8 @@ test('Credit limit command, sanity check, and confirmation warning on breach', (
   // Sanity check on limit < 10
   const badLimit = processNluResult(parseUtteranceLocal('Sharma ji ki limit 5 rakho'), state);
   assert.ok(badLimit.botMessages[0].textRoman.includes('Yeh sahi nahi lag raha, dobara batayein'));
-  assert.equal(badLimit.openFallbackPicker, true);
+  assert.equal(badLimit.botMessages[1].showInlineNumpad, true);
+  assert.equal(badLimit.nextState.pending?.kind, 'pick_amount');
 
   // Set valid limit 1000
   const setLim = processNluResult(parseUtteranceLocal('Sharma ji ki limit 1000 rakho'), state);
@@ -470,10 +481,10 @@ test('Limit command matrix (all Step 1 strings + speech 3:45 fallback)', () => {
     const nlu = parseUtteranceLocal(asrInput);
     assert.equal(nlu.intent, 'set_limit');
     assert.equal(nlu.amount, null);
-    assert.deepEqual(nlu.timeAmountCandidates, [275, 345]);
+    assert.deepEqual(nlu.timeAmountCandidates, [275, 375]);
 
     const out = processNluResult(nlu, state);
-    assert.ok(out.botMessages[0].textRoman.includes('Kitne rupaye? 275 ya 345?'));
+    assert.ok(out.botMessages[0].textRoman.includes('Kitne rupaye? 275 ya 375?'));
     assert.equal(out.botMessages[0].showInlineNumpad, true);
     assert.equal(out.nextState.pending?.kind, 'pick_amount');
 
@@ -482,7 +493,7 @@ test('Limit command matrix (all Step 1 strings + speech 3:45 fallback)', () => {
   }
 });
 
-test('Time-like goods token preserves paid amount and asks "Kitne ka saaman? 275 ya 345?"', () => {
+test('Time-like goods token preserves paid amount and asks "Kitne ka saaman? 275 ya 375?"', () => {
   for (const input of [
     'शर्मा जी 3:45 का सामान लेकर गए हैं और ₹100 देकर गए हैं',
     'Sharma ji 3:45 ka saaman liya 100 diye',
@@ -494,12 +505,12 @@ test('Time-like goods token preserves paid amount and asks "Kitne ka saaman? 275
     assert.equal(nlu.intent, 'record_entry', `Expected record_entry for "${input}"`);
     assert.equal(nlu.amount, null, `Expected unresolved goods for "${input}"`);
     assert.equal(nlu.paid, 100, `Expected preserved paid=100 for "${input}"`);
-    assert.deepEqual(nlu.timeAmountCandidates, [275, 345]);
+    assert.deepEqual(nlu.timeAmountCandidates, [275, 375]);
 
     const out = processNluResult(nlu, state);
     assert.ok(
-      out.botMessages[0].textRoman.includes('Kitne ka saaman? 275 ya 345?'),
-      `Expected "Kitne ka saaman? 275 ya 345?" for "${input}"`,
+      out.botMessages[0].textRoman.includes('Kitne ka saaman? 275 ya 375?'),
+      `Expected "Kitne ka saaman? 275 ya 375?" for "${input}"`,
     );
     assert.ok(!out.botMessages[0].textRoman.includes('Sahi hai?'));
     assert.equal(out.botMessages[0].showInlineNumpad, true);
@@ -519,7 +530,7 @@ test('Time-like goods token preserves paid amount and asks "Kitne ka saaman? 275
   const sauNlu = parseUtteranceLocal('Sharma ji ne 3:45 sau ka saaman liya');
   assert.equal(sauNlu.intent, 'record_entry');
   assert.equal(sauNlu.amount, null);
-  assert.deepEqual(sauNlu.timeAmountCandidates, [275, 345]);
+  assert.deepEqual(sauNlu.timeAmountCandidates, [275, 375]);
   const sauOut = processNluResult(sauNlu, sauState);
   assert.ok(!sauOut.botMessages[0].textRoman.includes('Sahi hai?'));
   assert.equal(sauOut.botMessages[0].showInlineNumpad, true);
@@ -532,4 +543,408 @@ test('Time-like goods token preserves paid amount and asks "Kitne ka saaman? 275
   assert.ok(
     normalOut.botMessages[0].textRoman.includes('250 ka saaman, 100 diye. 150 baaki. Sahi hai?'),
   );
+});
+
+test('Time-like candidate rules: never offer literal h*100+mm, ordered ascending across all pick_amount paths', () => {
+  assert.deepEqual(extractTimeAmountCandidates('4:45 सौ'), [375, 475]);
+  assert.deepEqual(extractTimeAmountCandidates('3:45 सौ'), [275, 375]);
+  assert.deepEqual(extractTimeAmountCandidates('12:45'), [1175, 1275]);
+  assert.deepEqual(extractTimeAmountCandidates('2:30 सौ'), [250]);
+  assert.deepEqual(extractTimeAmountCandidates('1:30 सौ'), [150]);
+  assert.deepEqual(extractTimeAmountCandidates('4:15 सौ'), [425]);
+  assert.deepEqual(extractTimeAmountCandidates('4:00 सौ'), [400]);
+
+  // 1) record_entry with unresolved goods + preserved paid=100
+  const goodsState = freshState();
+  const goodsNlu = parseUtteranceLocal('Sharma ji 4:45 सौ ka saaman liya, 100 diye');
+  assert.deepEqual(goodsNlu.timeAmountCandidates, [375, 475]);
+  assert.equal(goodsNlu.paid, 100);
+  const goodsPrompt = processNluResult(goodsNlu, goodsState);
+  assert.ok(goodsPrompt.botMessages[0].textRoman.includes('Kitne ka saaman? 375 ya 475?'));
+  assert.equal(goodsPrompt.botMessages[0].showInlineNumpad, true);
+  assert.deepEqual(
+    goodsPrompt.botMessages[0].actions?.map((a) => a.payload.value),
+    ['375', '475'],
+  );
+  const goodsPicked = handleAction({ type: 'pick_amount', value: '475' }, goodsPrompt.nextState);
+  assert.ok(
+    goodsPicked.botMessages[0].textRoman.includes('475 ka saaman, 100 diye. 375 baaki. Sahi hai?'),
+  );
+
+  // 2) record_entry with preserved goods=600 + unresolved paid
+  const paidSlotState = freshState();
+  const paidSlotNlu = parseUtteranceLocal('Sharma ji ne 600 ka saaman liya aur 4:45 सौ diye');
+  assert.equal(paidSlotNlu.amount, 600);
+  assert.equal(paidSlotNlu.paid, null);
+  assert.deepEqual(paidSlotNlu.timeAmountCandidates, [375, 475]);
+  const paidSlotPrompt = processNluResult(paidSlotNlu, paidSlotState);
+  assert.ok(paidSlotPrompt.botMessages[0].textRoman.includes('Kitne diye? 375 ya 475?'));
+  assert.equal(paidSlotPrompt.botMessages[0].showInlineNumpad, true);
+  const paidSlotPicked = handleAction(
+    { type: 'pick_amount', value: '475' },
+    paidSlotPrompt.nextState,
+  );
+  assert.ok(
+    paidSlotPicked.botMessages[0].textRoman.includes('600 ka saaman, 475 diye. 125 baaki. Sahi hai?'),
+  );
+
+  // 3) payment_received path ("4:15 सौ" -> [425])
+  const payState = freshState();
+  const payNlu = parseUtteranceLocal('Sharma ji ne 4:15 सौ wapas diye');
+  assert.equal(payNlu.intent, 'payment_received');
+  assert.deepEqual(payNlu.timeAmountCandidates, [425]);
+  const payPrompt = processNluResult(payNlu, payState);
+  assert.ok(payPrompt.botMessages[0].textRoman.includes('Kitne diye? 425?'));
+  assert.equal(payPrompt.botMessages[0].actions?.length, 1);
+  assert.equal(payPrompt.botMessages[0].showInlineNumpad, true);
+  const payPicked = handleAction({ type: 'pick_amount', value: '425' }, payPrompt.nextState);
+  assert.ok(payPicked.botMessages[0].textRoman.includes('Sharma ji ne 425 rupaye wapas diye'));
+
+  // 4) set_limit path ("2:30 सौ" -> [250] and "4:45 सौ" -> [375, 475])
+  const limState = freshState();
+  const limNlu = parseUtteranceLocal('Sharma ji ki limit 4:45 सौ rakho');
+  assert.equal(limNlu.intent, 'set_limit');
+  assert.deepEqual(limNlu.timeAmountCandidates, [375, 475]);
+  const limPrompt = processNluResult(limNlu, limState);
+  assert.ok(limPrompt.botMessages[0].textRoman.includes('Kitne rupaye? 375 ya 475?'));
+  assert.equal(limPrompt.botMessages[0].showInlineNumpad, true);
+  const limPicked = handleAction({ type: 'pick_amount', value: '475' }, limPrompt.nextState);
+  assert.equal(limPicked.nextState.customers.find((c) => c.id === 'cust-sharma')?.creditLimit, 475);
+
+  const lim230 = processNluResult(
+    parseUtteranceLocal('Sharma ji ki limit 2:30 सौ rakho'),
+    freshState(),
+  );
+  assert.ok(lim230.botMessages[0].textRoman.includes('Kitne rupaye? 250?'));
+  assert.equal(lim230.botMessages[0].actions?.length, 1);
+});
+
+test('Bug 1: sawa/शव and Hindi number-word ASR variants parse accurately', () => {
+  assert.deepEqual(extractNumbers('sawa do sau').map((n) => n.value), [225]);
+  assert.deepEqual(extractNumbers('sawa sau').map((n) => n.value), [125]);
+  assert.deepEqual(extractNumbers('शव 200').map((n) => n.value), [225]);
+  assert.deepEqual(extractNumbers('सावा दो सौ').map((n) => n.value), [225]);
+  assert.deepEqual(extractNumbers('सवां सौ').map((n) => n.value), [125]);
+  assert.deepEqual(extractNumbers('shava do sau').map((n) => n.value), [225]);
+  assert.deepEqual(extractNumbers('साड़े तीन सौ').map((n) => n.value), [350]);
+  assert.deepEqual(extractNumbers('पुने तीन सौ').map((n) => n.value), [275]);
+  assert.deepEqual(extractNumbers('देढ़ सौ').map((n) => n.value), [150]);
+  assert.deepEqual(extractNumbers('ढ़ाई सौ').map((n) => n.value), [250]);
+
+  const nlu = parseUtteranceLocal('रमेश जी ने शव 200 का सामान लिया');
+  assert.equal(nlu.intent, 'record_entry');
+  assert.equal(nlu.amount, 225);
+  const out = processNluResult(nlu, freshState());
+  assert.ok(out.botMessages[0].textRoman.includes('Ramesh ji: 225 ka saaman'));
+});
+
+test('Bug 2: "वर्मा जी का कितना हिसाब बाकी है" and balance variants map to ask_balance (not history)', () => {
+  const state = freshState();
+  // Bump Verma ji balance to 1,795 to verify exact formatting
+  state.customers = state.customers.map((c) =>
+    c.id === 'cust-verma' ? { ...c, balance: 1795 } : c,
+  );
+
+  for (const q of [
+    'वर्मा जी का कितना हिसाब बाकी है',
+    'Verma ji ka kitna hisaab baaki hai',
+    'वर्मा जी का कितना बाकी है',
+    'वर्मा जी का कितना देना है',
+    'वर्मा जी का कितना उधार है',
+  ]) {
+    const nlu = parseUtteranceLocal(q);
+    assert.equal(nlu.intent, 'ask_balance', `Expected ask_balance for "${q}"`);
+    const out = processNluResult(nlu, state);
+    assert.equal(out.botMessages[0].isPrivateBalance, true);
+    assert.ok(out.botMessages[0].textHi.includes('वर्मा जी का 1,795 रुपये बाकी है।'));
+    assert.ok(out.botMessages[0].textRoman.includes('Verma ji ka 1795 rupaye baaki hai.'));
+    assert.ok(out.botMessages[0].speakText);
+  }
+
+  // History only triggers on explicit history keywords
+  assert.equal(parseUtteranceLocal('वर्मा जी की पिछली 5 एंट्री').intent, 'history');
+  assert.equal(parseUtteranceLocal('Verma ji entries').intent, 'history');
+});
+
+test('Bug 3: overdue uses last payment (or oldest entry if no payment), survives new credit today, sorted by amount', () => {
+  let state = freshState();
+  // Add a new credit entry for Verma ji TODAY (+345 -> balance 1,795, paid=0)
+  const addNlu = parseUtteranceLocal('Verma ji ne 345 ka saaman liya');
+  const confirmPrompt = processNluResult(addNlu, state);
+  const saved = handleAction({ type: 'confirm_pending' }, confirmPrompt.nextState);
+  state = saved.nextState;
+  assert.equal(state.customers.find((c) => c.id === 'cust-verma')?.balance, 1795);
+
+  // Overdue query must still include Verma ji (> 30 days since oldest entry) and sort by amount descending
+  const overdueNlu = parseUtteranceLocal('कौन-कौन 30 दिन से ज्यादा बाकी है');
+  assert.equal(overdueNlu.intent, 'overdue_list');
+  const out = processNluResult(overdueNlu, state);
+  const items = out.botMessages[0].overdueItems ?? [];
+  assert.equal(items.length, 3);
+  assert.equal(items[0].name, 'Pandey ji');
+  assert.equal(items[0].amount, 2100);
+  assert.equal(items[1].name, 'Verma ji');
+  assert.equal(items[1].amount, 1795);
+  assert.ok(items[1].daysPending > 30);
+  assert.equal(items[2].name, 'Ramesh ji');
+  assert.equal(items[2].amount, 620);
+});
+
+test('Bug 4: bare customer name offers Balance / Entries / Payment menu instead of unknown', () => {
+  for (const bare of ['शर्मा जी', 'Sharma ji']) {
+    const state = freshState();
+    const nlu = parseUtteranceLocal(bare);
+    const out = processNluResult(nlu, state);
+    assert.ok(out.botMessages[0].textHi.includes('शर्मा जी के लिए क्या?'));
+    assert.ok(out.botMessages[0].textRoman.includes('Sharma ji ke liye kya?'));
+    assert.deepEqual(
+      out.botMessages[0].actions?.map((a) => a.labelRoman),
+      ['Balance', 'Entries', 'Payment'],
+    );
+
+    const payClick = handleAction(
+      out.botMessages[0].actions![2].payload,
+      out.nextState,
+    );
+    assert.ok(payClick.botMessages[0].textRoman.includes('Kitne diye?'));
+    assert.equal(payClick.botMessages[0].showInlineNumpad, true);
+    assert.equal(payClick.nextState.pending?.kind, 'pick_amount');
+  }
+});
+
+test('Bug 5: unrelated sentences return unknown with chips while unknown balance names still say not found', () => {
+  const state = freshState();
+  const unrelated = parseUtteranceLocal('अभी क्या क्या टाइम पास में जाने का है');
+  assert.equal(unrelated.intent, 'unknown');
+  const unrelatedOut = processNluResult(unrelated, state);
+  assert.ok(unrelatedOut.botMessages[0].textRoman.includes('Samajh nahi aaya. Aap bol sakte hain:'));
+  assert.equal(unrelatedOut.botMessages[0].actions?.length, 3);
+
+  const missingBal = parseUtteranceLocal('Mama ji ka kitna baaki hai');
+  assert.equal(missingBal.intent, 'ask_balance');
+  const missingOut = processNluResult(missingBal, state);
+  assert.ok(missingOut.botMessages[0].textRoman.includes('nahi mila: Mama ji'));
+});
+
+test('Sanity check recovery: < 10 warns at most once and never loops back after number pad', () => {
+  const state = freshState();
+  const lowEntry = processNluResult(
+    parseUtteranceLocal('वर्मा जी ने 5 का सामान लिया'),
+    state,
+  );
+  assert.ok(lowEntry.botMessages[0].textRoman.includes('Yeh sahi nahi lag raha, dobara batayein'));
+  assert.ok(lowEntry.botMessages[1].textRoman.includes('Kitne ka saaman?'));
+  assert.equal(lowEntry.nextState.pending?.kind, 'pick_amount');
+
+  // Even if user enters < 10 (e.g. 8) through number pad, never loop back to warning!
+  const step2 = handleAction({ type: 'pick_amount', value: '8' }, lowEntry.nextState);
+  assert.ok(step2.botMessages[0].textRoman.includes('Kitne diye?'));
+  assert.ok(!step2.botMessages[0].textRoman.includes('Yeh sahi nahi lag raha'));
+
+  const step3 = handleAction({ type: 'pick_amount', value: '0' }, step2.nextState);
+  assert.ok(step3.botMessages[0].textRoman.includes('Verma ji: 8 ka saaman, 0 diye. 8 baaki. Sahi hai?'));
+  assert.ok(!step3.botMessages[0].textRoman.includes('Yeh sahi nahi lag raha'));
+  assert.equal(step3.nextState.pending?.kind, 'confirm_entry');
+});
+
+test('Fix 1: udhaar ASR variants (उधर/उधारी/udhar/udhaari) resolve balance while udhaar liya records entry', () => {
+  const state = freshState();
+  for (const q of [
+    'वर्मा जी का कितना उधर है',
+    'वर्मा जी का कितना उधारी है',
+    'Verma ji ka kitna udhar hai',
+    'Verma ji ka kitna udhaari hai',
+  ]) {
+    const nlu = parseUtteranceLocal(q);
+    assert.equal(nlu.intent, 'ask_balance', `Expected ask_balance for "${q}"`);
+    const out = processNluResult(nlu, state);
+    assert.ok(out.botMessages[0].textRoman.includes('Verma ji ka 1450 rupaye baaki hai.'));
+  }
+
+  const entryNlu = parseUtteranceLocal('Sharma ji ne 200 ka udhaar liya');
+  assert.equal(entryNlu.intent, 'record_entry');
+  assert.equal(entryNlu.amount, 200);
+});
+
+test('Fix 2: FIFO overdue debt queue keeps old unpaid credits overdue after part-payment and clears when paid', () => {
+  const daysAgo = (d: number) => {
+    const dt = new Date();
+    dt.setDate(dt.getDate() - d);
+    dt.setHours(10, 0, 0, 0);
+    return dt.toISOString();
+  };
+
+  // Customer A: unpaid credits 49 and 34 days old, buys 150 today and pays 50 (net +100) -> still overdue at 49 days
+  const custA = {
+    id: 'cust-a',
+    name: 'Customer A',
+    nameHi: 'ग्राहक ए',
+    balance: 1100,
+    lastEntryDate: daysAgo(0),
+    createdAt: daysAgo(60),
+  };
+  const entriesA = [
+    {
+      id: 'a-1',
+      customerId: 'cust-a',
+      customerName: 'Customer A',
+      type: 'credit' as const,
+      goodsAmount: 600,
+      paidAmount: 0,
+      netChange: 600,
+      timestamp: daysAgo(49),
+    },
+    {
+      id: 'a-2',
+      customerId: 'cust-a',
+      customerName: 'Customer A',
+      type: 'credit' as const,
+      goodsAmount: 400,
+      paidAmount: 0,
+      netChange: 400,
+      timestamp: daysAgo(34),
+    },
+    {
+      id: 'a-3',
+      customerId: 'cust-a',
+      customerName: 'Customer A',
+      type: 'mixed' as const,
+      goodsAmount: 150,
+      paidAmount: 50,
+      netChange: 100,
+      timestamp: daysAgo(0),
+    },
+  ];
+
+  // Customer B: only old credit (40 days ago, 500) cleared by later payment (5 days ago, 500) -> NOT overdue
+  const custB = {
+    id: 'cust-b',
+    name: 'Customer B',
+    nameHi: 'ग्राहक बी',
+    balance: 0,
+    lastEntryDate: daysAgo(5),
+    createdAt: daysAgo(60),
+  };
+  const entriesB = [
+    {
+      id: 'b-1',
+      customerId: 'cust-b',
+      customerName: 'Customer B',
+      type: 'credit' as const,
+      goodsAmount: 500,
+      paidAmount: 0,
+      netChange: 500,
+      timestamp: daysAgo(40),
+    },
+    {
+      id: 'b-2',
+      customerId: 'cust-b',
+      customerName: 'Customer B',
+      type: 'payment' as const,
+      goodsAmount: 0,
+      paidAmount: 500,
+      netChange: -500,
+      timestamp: daysAgo(5),
+    },
+  ];
+
+  // Customer C: old credit 40d (300) + recent credit 10d (400), paid 350 2d ago -> clears 40d (300) + 50 of 10d -> 10d remaining -> NOT overdue
+  const custC = {
+    id: 'cust-c',
+    name: 'Customer C',
+    nameHi: 'ग्राहक सी',
+    balance: 350,
+    lastEntryDate: daysAgo(2),
+    createdAt: daysAgo(60),
+  };
+  const entriesC = [
+    {
+      id: 'c-1',
+      customerId: 'cust-c',
+      customerName: 'Customer C',
+      type: 'credit' as const,
+      goodsAmount: 300,
+      paidAmount: 0,
+      netChange: 300,
+      timestamp: daysAgo(40),
+    },
+    {
+      id: 'c-2',
+      customerId: 'cust-c',
+      customerName: 'Customer C',
+      type: 'credit' as const,
+      goodsAmount: 400,
+      paidAmount: 0,
+      netChange: 400,
+      timestamp: daysAgo(10),
+    },
+    {
+      id: 'c-3',
+      customerId: 'cust-c',
+      customerName: 'Customer C',
+      type: 'payment' as const,
+      goodsAmount: 0,
+      paidAmount: 350,
+      netChange: -350,
+      timestamp: daysAgo(2),
+    },
+  ];
+
+  const allCusts = [custA, custB, custC];
+  const allEntries = [...entriesA, ...entriesB, ...entriesC];
+  assert.equal(getOverdueDaysForCustomer(custA, allEntries), 49);
+  assert.equal(getOverdueDaysForCustomer(custB, allEntries), 0);
+  assert.equal(getOverdueDaysForCustomer(custC, allEntries), 10);
+
+  const list = getOverdueCustomers(allCusts, allEntries, 30);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].name, 'Customer A');
+  assert.equal(list[0].amount, 1100);
+  assert.equal(list[0].daysPending, 49);
+
+  // Seeded Pandey ji (48d & 33d credits) buying 150 & paying 50 today stays in overdue list sorted by balance
+  let seedState = freshState();
+  const rec = processNluResult(
+    parseUtteranceLocal('Pandey ji ne 150 ka saaman liya, 50 diye'),
+    seedState,
+  );
+  seedState = handleAction({ type: 'confirm_pending' }, rec.nextState).nextState;
+  const seedOverdue = getOverdueCustomers(seedState.customers, seedState.entries, 30);
+  assert.equal(seedOverdue[0].name, 'Pandey ji');
+  assert.equal(seedOverdue[0].amount, 2200);
+  assert.ok(seedOverdue[0].daysPending >= 47);
+});
+
+test('Fix 3: paid > goods within balance vs excess > balance (Advance) without false sanity errors', () => {
+  const state = freshState();
+
+  // Case 1: Verma ji (balance 1450) buys 50 and pays 500 -> Purana baaki 450 kam hoga. Naya baaki: 1000.
+  const case1 = processNluResult(
+    parseUtteranceLocal('वर्मा जी ने 50 का सामान लिया और ₹500 दिए'),
+    state,
+  );
+  assert.equal(case1.nextState.pending?.kind, 'confirm_entry');
+  assert.ok(
+    case1.botMessages[0].textRoman.includes(
+      'Verma ji: 50 ka saaman, 500 diye. Purana baaki 450 kam hoga. Naya baaki: 1000. Sahi hai?',
+    ),
+  );
+  const confirmed1 = handleAction({ type: 'confirm_pending' }, case1.nextState);
+  assert.equal(confirmed1.nextState.customers.find((c) => c.id === 'cust-verma')?.balance, 1000);
+
+  // Case 2: Sharma ji (balance 800) buys 100 and pays 1000 -> excess 900 > 800 -> Advance ₹100 jama hoga
+  const case2 = processNluResult(
+    parseUtteranceLocal('Sharma ji ne 100 ka saaman liya aur 1000 diye'),
+    state,
+  );
+  assert.equal(case2.nextState.pending?.kind, 'confirm_entry');
+  assert.ok(
+    case2.botMessages[0].textRoman.includes(
+      'Sharma ji: 100 ka saaman, 1000 diye. Advance ₹100 jama hoga. Sahi hai?',
+    ),
+  );
+  assert.ok(!case2.botMessages[0].textRoman.includes('-100'));
+  const confirmed2 = handleAction({ type: 'confirm_pending' }, case2.nextState);
+  assert.ok(confirmed2.botMessages[0].textRoman.includes('Advance ₹100 jama hai'));
+  assert.ok(!confirmed2.botMessages[0].textRoman.includes('-100'));
 });

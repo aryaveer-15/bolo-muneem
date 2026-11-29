@@ -20,7 +20,8 @@ export interface NluResult {
   count?: number;
   days?: number;
   secondPart?: string | null;
-  timeAmountCandidates?: [number, number] | null;
+  timeAmountCandidates?: number[] | null;
+  skipSanityCheck?: boolean;
 }
 
 export interface Customer {
@@ -56,6 +57,7 @@ export interface ChatActionButton {
       | 'cancel_pending'
       | 'pick_customer'
       | 'pick_amount'
+      | 'bare_customer_action'
       | 'confirm_new_customer'
       | 'confirm_large_amount'
       | 'run_second_intent'
@@ -85,7 +87,9 @@ export interface ChatMessage {
   overdueItems?: OverdueItem[];
   historyItems?: LedgerEntry[];
   showInlineNumpad?: boolean;
+  allowZeroNumpad?: boolean;
   actionsConsumed?: boolean;
+  actionsCancelled?: boolean;
 }
 
 export type PendingFlow =
@@ -113,8 +117,10 @@ export type PendingFlow =
       customerId: string;
       customerName: string;
       customerNameHi: string;
-      mode: 'credit' | 'payment' | 'limit';
+      mode: 'credit' | 'sanity_goods' | 'credit_paid' | 'payment' | 'limit';
       preservedPaid?: number;
+      preservedGoods?: number;
+      sanityWarned?: boolean;
       secondPart?: string | null;
     }
   | {
