@@ -1,6 +1,31 @@
 # बोलो मुनीम (Bolo Muneem)
 
-A mobile-first, voice-first **udhaar (credit) ledger** web prototype built for Indian kirana shopkeepers. Simulates a familiar WhatsApp-style chat with Hindi (Devanagari) primary UI and small Roman transliteration beneath, large touch targets, and a read-only **Ledger (खाता)** tab for family members.
+A mobile-first, voice-first **udhaar (credit) ledger** web prototype built for Indian kirana shopkeepers. Simulates a familiar WhatsApp-style chat with Hindi (Devanagari) primary UI and small Roman transliteration beneath, large touch targets, and a Ledger (खाता) tab to view each customer's history and fix or delete any entry.
+
+## Live demo
+https://bolo-muneem.vercel.app/ (open in Chrome and allow the microphone)
+
+## Run with Docker
+No `.env` file required.
+```bash
+docker compose up --build
+```
+Then open `http://localhost:3000`.
+
+## Run without Docker (optional)
+```bash
+npm install
+```
+
+```bash
+npm run dev
+```
+
+## Notes
+- Voice input uses Chrome's built-in speech recognition (Hindi/Hinglish). Typing works in any browser.
+- The app works fully without any API key. An optional Gemini key (`VITE_GEMINI_API_KEY`, see `.env.example`) only improves understanding of unusual sentences; without it, a local rule-based parser is used.
+- All data is stored in the browser (`localStorage`). Use "Sample data" / "Clear data" in the Ledger tab to reset.
+- Tests: `npm test`
 
 ---
 
@@ -25,7 +50,7 @@ A mobile-first, voice-first **udhaar (credit) ledger** web prototype built for I
   - Never splits time-like (`3:45`) or date-like (`12/05`) patterns into two numbers; if no amount can be parsed, asks `"Kitne rupaye? 275 ya 345?"` with quick buttons and an inline number pad.
 - **Guardrails & Fuzzy Matching**:
   - Fuzzy customer matching (`>= 0.8` auto-match, close matches like `Sharma ji ya Verma ji?` ask with two buttons, and unrecognized names like `Mama ji` or `Gupta ji` prompt `"Naya naam: ... Jodein?"`).
-  - Sanity checks before confirmation (`amount < 10`, `paid > goods`, or resulting negative balance) show `"Yeh sahi nahi lag raha, dobara batayein"` and open the number pad.
+  - Sanity check: an amount under ₹10 is treated as a likely mistake and asks again with the number pad. Paying more than the goods value is allowed (it reduces older dues; any excess is shown as an advance).
   - Amounts `>= 5000` require a second `"Pakka <amount>?"` confirmation.
   - Low confidence (`< 0.6`) or missing customer prompts `"Awaaz saaf nahi aayi, dobara bolein."` and opens a simple name picker + number pad after 2 consecutive failures.
   - Supports compound two-part requests and shows 3 clickable example chips for unrecognized input.
@@ -33,6 +58,9 @@ A mobile-first, voice-first **udhaar (credit) ledger** web prototype built for I
   - Seeded with 5 realistic demo customers (`Sharma ji`, `Verma ji`, `Ramesh ji`, `Sunita Devi`, `Pandey ji`) and persisted in `localStorage` (including per-customer credit limits).
   - **"याद दिलाएँ / Yaad dilayein • Remind"** button on each customer with a balance opens `https://wa.me/?text=...` with a polite Hindi reminder using `"Dukaan"` as the shop name placeholder.
   - **"सैंपल डेटा / Sample data"** button reloads the 5 demo customers and entries; **"डेटा साफ़ करें / Clear data"** clears all data after confirmation.
+  - Tap any entry to edit or delete it (balance recalculates; edited entries are marked).
+  - "हिसाब भेजें / Hisaab bhejein" opens WhatsApp with the customer's balance and last 5 entries. The shopkeeper picks the contact and presses send; nothing is sent automatically.
+  - Overdue: a customer is overdue if any unpaid amount is older than 30 days. Payments clear the oldest dues first.
 
 ---
 
@@ -50,12 +78,6 @@ Open the local URL printed by Vite (typically `http://localhost:5173`).
 npm test
 npm run build
 ```
-
-### Docker (No `.env` file required)
-```bash
-docker compose up --build
-```
-Then open `http://localhost:3000`.
 
 Optional LLM mode: copy `.env.example` to `.env` and set `VITE_GEMINI_API_KEY` if you want cloud Gemini JSON extraction; without a key, the built-in Hinglish/Devanagari NLU runs locally.
 
