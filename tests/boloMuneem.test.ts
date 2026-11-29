@@ -335,6 +335,10 @@ test('Unrecognized request shows 3 example chips', () => {
 
 import {
   buildWhatsAppReminderUrl,
+  deleteLedgerEntry,
+  editLedgerEntry,
+  setCustomerLimit,
+  validateEntryAmounts,
   getOverdueCustomers,
   getOverdueDaysForCustomer,
   loadLedger,
@@ -947,4 +951,107 @@ test('Fix 3: paid > goods within balance vs excess > balance (Advance) without f
   const confirmed2 = handleAction({ type: 'confirm_pending' }, case2.nextState);
   assert.ok(confirmed2.botMessages[0].textRoman.includes('Advance ₹100 jama hai'));
   assert.ok(!confirmed2.botMessages[0].textRoman.includes('-100'));
+});
+
+test('Ledger entry edit, delete, validation, recalculation, and localStorage reload', () => {
+  const store = new Map<string, string>();
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    },
+  };
+
+  try {
+    let { customers, entries } = loadLedger();
+    // Set limit 1000 on Sharma ji (current balance 800)
+    customers = setCustomerLimit(customers, 'cust-sharma', 1000);
+    saveLedger(customers, entries);
+
+    // 1. Validation checks: 0 & 0, negative, decimal, > 100000 rejected; valid accepted
+    assert.equal(validateEntryAmounts(0, 0).valid, false);
+    assert.equal(validateEntryAmounts(0, 0).errorRoman, 'Yeh sahi nahi lag raha');
+    assert.equal(validateEntryAmounts(-10, 50).valid, false);
+    assert.equal(validateEntryAmounts(12.5, 0).valid, false);
+    assert.equal(validateEntryAmounts(100001, 0).valid, false);
+    assert.equal(validateEntryAmounts(0, 200).valid, true);
+    assert.equal(validateEntryAmounts(100000, 0).valid, true);
+
+    const invalidRes = editLedgerEntry(customers, entries, 'ent-sharma-5', {
+      goodsAmount: 0,
+      paidAmount: 0,
+    });
+    assert.equal(invalidRes.ok, false);
+    assert.equal(invalidRes.errorRoman, 'Yeh sahi nahi lag raha');
+
+    // 2. Edit a credit/mixed entry on Sharma ji: ent-sharma-5 (250 goods, 100 paid, net +150) -> 600 goods, 50 paid (net +550 -> +400 delta -> balance 800 -> 1200, exceeds limit 1000)
+    const orig = entries.find((e) => e.id === 'ent-sharma-5')!;
+    const editRes = editLedgerEntry(customers, entries, 'ent-sharma-5', {
+      goodsAmount: 600,
+      paidAmount: 50,
+    });
+    assert.equal(editRes.ok, true);
+    assert.equal(editRes.updatedEntry?.edited, true);
+    assert.equal(editRes.updatedEntry?.timestamp, orig.timestamp);
+    assert.equal(editRes.updatedEntry?.note, orig.note);
+    customers = editRes.customers;
+    entries = editRes.entries;
+    const sharmaAfterEdit = customers.find((c) => c.id === 'cust-sharma')!;
+    assert.equal(sharmaAfterEdit.balance, 1200);
+    assert.ok(sharmaAfterEdit.balance > (sharmaAfterEdit.creditLimit ?? 0));
+
+    // 3. Edit standalone payment (goods 0): ent-sharma-4 (0 goods, 200 paid -> 0 goods, 500 paid -> balance 1200 -> 900, within limit 1000)
+    const editPayRes = editLedgerEntry(customers, entries, 'ent-sharma-4', {
+      goodsAmount: 0,
+      paidAmount: 500,
+    });
+    assert.equal(editPayRes.ok, true);
+    assert.equal(editPayRes.updatedEntry?.type, 'payment');
+    assert.equal(editPayRes.updatedEntry?.edited, true);
+    customers = editPayRes.customers;
+    entries = editPayRes.entries;
+    const sharmaAfterPayEdit = customers.find((c) => c.id === 'cust-sharma')!;
+    assert.equal(sharmaAfterPayEdit.balance, 900);
+    assert.ok(sharmaAfterPayEdit.balance <= (sharmaAfterPayEdit.creditLimit ?? 0));
+
+    // 4. Delete an overdue customer's entry (Ramesh ji has 1 entry ent-ramesh-1) -> customer kept with balance 0 and no longer overdue
+    assert.ok(getOverdueCustomers(customers, entries, 30).some((i) => i.name === 'Ramesh ji'));
+    const delRamesh = deleteLedgerEntry(customers, entries, 'ent-ramesh-1');
+    assert.equal(delRamesh.ok, true);
+    customers = delRamesh.customers;
+    entries = delRamesh.entries;
+    const rameshAfterDel = customers.find((c) => c.id === 'cust-ramesh')!;
+    assert.ok(rameshAfterDel);
+    assert.equal(rameshAfterDel.balance, 0);
+    assert.equal(rameshAfterDel.lastEntryDate, rameshAfterDel.createdAt);
+    assert.equal(getOverdueDaysForCustomer(rameshAfterDel, entries), 0);
+    assert.equal(
+      getOverdueCustomers(customers, entries, 30).some((i) => i.name === 'Ramesh ji'),
+      false,
+    );
+
+    // 5. Delete Verma ji's oldest credit (ent-verma-1, 52d ago, 500) -> balance drops 1450 -> 950 and overdue days drops from 52d to 38d
+    const delVermaOld = deleteLedgerEntry(customers, entries, 'ent-verma-1');
+    customers = delVermaOld.customers;
+    entries = delVermaOld.entries;
+    const vermaAfterDel = customers.find((c) => c.id === 'cust-verma')!;
+    assert.equal(vermaAfterDel.balance, 950);
+    assert.ok(getOverdueDaysForCustomer(vermaAfterDel, entries) <= 38);
+
+    // 6. Reload from localStorage and confirm all edits & deletes survived
+    const reloaded = loadLedger();
+    assert.equal(reloaded.customers.find((c) => c.id === 'cust-sharma')?.balance, 900);
+    assert.equal(
+      reloaded.entries.find((e) => e.id === 'ent-sharma-4')?.edited,
+      true,
+    );
+    assert.equal(reloaded.customers.find((c) => c.id === 'cust-ramesh')?.balance, 0);
+    assert.equal(reloaded.customers.find((c) => c.id === 'cust-verma')?.balance, 950);
+    assert.equal(reloaded.entries.some((e) => e.id === 'ent-ramesh-1'), false);
+  } finally {
+    (globalThis as { window?: unknown }).window = prevWindow;
+  }
 });

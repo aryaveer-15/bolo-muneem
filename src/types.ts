@@ -44,6 +44,7 @@ export interface LedgerEntry {
   netChange: number;
   timestamp: string;
   note?: string;
+  edited?: boolean;
 }
 
 export interface ChatActionButton {

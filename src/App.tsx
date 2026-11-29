@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BookOpen, MessageSquare, Volume2, VolumeX } from 'lucide-react';
 import { ChatActionButton, ChatMessage, Customer, NluResult } from './types';
-import { createSeedData, loadLedger, saveLedger } from './services/ledgerStore';
+import {
+  createSeedData,
+  deleteLedgerEntry,
+  editLedgerEntry,
+  loadLedger,
+  saveLedger,
+} from './services/ledgerStore';
 import { parseUtteranceWithLLM } from './services/nluService';
 import {
   EngineState,
@@ -287,6 +293,37 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const handleEditEntry = useCallback(
+    (entryId: string, goodsAmount: number, paidAmount: number) => {
+      const current = stateRef.current;
+      const res = editLedgerEntry(current.customers, current.entries, entryId, {
+        goodsAmount,
+        paidAmount,
+      });
+      if (!res.ok) {
+        return { ok: false, errorHi: res.errorHi, errorRoman: res.errorRoman };
+      }
+      setEngineState((prev) => ({
+        ...prev,
+        customers: res.customers,
+        entries: res.entries,
+      }));
+      return { ok: true };
+    },
+    [],
+  );
+
+  const handleDeleteEntry = useCallback((entryId: string) => {
+    const current = stateRef.current;
+    const res = deleteLedgerEntry(current.customers, current.entries, entryId);
+    if (!res.ok) return;
+    setEngineState((prev) => ({
+      ...prev,
+      customers: res.customers,
+      entries: res.entries,
+    }));
+  }, []);
+
   return (
     <div className="app-shell">
       <header className="app-header">
@@ -362,6 +399,8 @@ export const App: React.FC = () => {
           entries={engineState.entries}
           onLoadSampleData={handleLoadSampleData}
           onClearData={handleClearData}
+          onEditEntry={handleEditEntry}
+          onDeleteEntry={handleDeleteEntry}
         />
       )}
 

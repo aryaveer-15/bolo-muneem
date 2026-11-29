@@ -1,36 +1,62 @@
 import React, { useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   ChevronRight,
   Database,
-  Lock,
+  Delete,
   MessageCircle,
+  Pencil,
   Trash2,
+  X,
 } from 'lucide-react';
 import { Customer, LedgerEntry } from '../types';
 import {
   buildWhatsAppReminderUrl,
   getCustomerHistory,
   getOverdueDaysForCustomer,
+  validateEntryAmounts,
 } from '../services/ledgerStore';
 import { formatEntryDate } from '../utils/dateFormat';
-import { formatRupees } from '../services/chatEngine';
+
+function formatRupees(n: number): string {
+  return Math.round(n).toLocaleString('en-IN');
+}
 
 interface LedgerViewProps {
   customers: Customer[];
   entries: LedgerEntry[];
   onLoadSampleData: () => void;
   onClearData: () => void;
+  onEditEntry: (
+    entryId: string,
+    goodsAmount: number,
+    paidAmount: number,
+  ) => { ok: boolean; errorHi?: string; errorRoman?: string };
+  onDeleteEntry: (entryId: string) => void;
 }
+
+type SheetStep = 'overview' | 'edit' | 'delete_confirm';
 
 export const LedgerView: React.FC<LedgerViewProps> = ({
   customers,
   entries,
   onLoadSampleData,
   onClearData,
+  onEditEntry,
+  onDeleteEntry,
 }) => {
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+
+  // Entry edit / delete bottom sheet state
+  const [activeEntry, setActiveEntry] = useState<LedgerEntry | null>(null);
+  const [sheetStep, setSheetStep] = useState<SheetStep>('overview');
+  const [goodsInput, setGoodsInput] = useState<string>('0');
+  const [paidInput, setPaidInput] = useState<string>('0');
+  const [activeField, setActiveField] = useState<'goods' | 'paid'>('goods');
+  const [editError, setEditError] = useState<{ hi: string; roman: string } | null>(null);
+  const [editSuccessVisible, setEditSuccessVisible] = useState(false);
 
   const selectedCustomer = customers.find((c) => c.id === selectedCustomerId) ?? null;
   const totalOutstanding = customers.reduce((sum, c) => sum + Math.max(0, c.balance), 0);
@@ -38,8 +64,90 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     (c) => c.balance > 0 && getOverdueDaysForCustomer(c, entries) > 30,
   ).length;
 
+  const openEntrySheet = (entry: LedgerEntry) => {
+    setActiveEntry(entry);
+    setSheetStep('overview');
+    setGoodsInput(String(entry.goodsAmount));
+    setPaidInput(String(entry.paidAmount));
+    setActiveField('goods');
+    setEditError(null);
+  };
+
+  const closeEntrySheet = () => {
+    setActiveEntry(null);
+    setSheetStep('overview');
+    setEditError(null);
+  };
+
+  const handlePadDigit = (d: string) => {
+    setEditError(null);
+    const updater = (prev: string) => {
+      if (prev.length >= 6) return prev;
+      if (prev === '0') return d;
+      return prev + d;
+    };
+    if (activeField === 'goods') setGoodsInput(updater);
+    else setPaidInput(updater);
+  };
+
+  const handlePadBackspace = () => {
+    setEditError(null);
+    const updater = (prev: string) => (prev.length <= 1 ? '0' : prev.slice(0, -1));
+    if (activeField === 'goods') setGoodsInput(updater);
+    else setPaidInput(updater);
+  };
+
+  const handlePadClear = () => {
+    setEditError(null);
+    if (activeField === 'goods') setGoodsInput('0');
+    else setPaidInput('0');
+  };
+
+  const handleSaveEdit = () => {
+    if (!activeEntry) return;
+    const gTrim = goodsInput.trim();
+    const pTrim = paidInput.trim();
+    const gNum = gTrim === '' ? 0 : Number(gTrim);
+    const pNum = pTrim === '' ? 0 : Number(pTrim);
+
+    const check = validateEntryAmounts(gNum, pNum);
+    if (!check.valid) {
+      setEditError({
+        hi: check.errorHi ?? 'यह सही नहीं लग रहा',
+        roman: check.errorRoman ?? 'Yeh sahi nahi lag raha',
+      });
+      return;
+    }
+
+    const res = onEditEntry(activeEntry.id, gNum, pNum);
+    if (!res.ok) {
+      setEditError({
+        hi: res.errorHi ?? 'यह सही नहीं लग रहा',
+        roman: res.errorRoman ?? 'Yeh sahi nahi lag raha',
+      });
+      return;
+    }
+
+    closeEntrySheet();
+    setEditSuccessVisible(true);
+    window.setTimeout(() => setEditSuccessVisible(false), 3500);
+  };
+
+  const handleConfirmDelete = () => {
+    if (!activeEntry) return;
+    onDeleteEntry(activeEntry.id);
+    closeEntrySheet();
+  };
+
   if (selectedCustomer) {
-    const history = getCustomerHistory(entries, selectedCustomer.id, 50);
+    const history = getCustomerHistory(entries, selectedCustomer.id, 100);
+    const custOverdueDays = getOverdueDaysForCustomer(selectedCustomer, entries);
+    const isCustOverdue = selectedCustomer.balance > 0 && custOverdueDays > 30;
+    const overLimit =
+      typeof selectedCustomer.creditLimit === 'number' &&
+      selectedCustomer.creditLimit > 0 &&
+      selectedCustomer.balance > selectedCustomer.creditLimit;
+
     return (
       <div className="ledger-body">
         <div
@@ -53,7 +161,11 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           <button
             type="button"
             className="ledger-back-btn"
-            onClick={() => setSelectedCustomerId(null)}
+            style={{ minHeight: 48 }}
+            onClick={() => {
+              setEditSuccessVisible(false);
+              setSelectedCustomerId(null);
+            }}
           >
             <ArrowLeft size={20} />
             <div>
@@ -63,8 +175,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           </button>
 
           <span className="readonly-pill">
-            <Lock size={11} style={{ marginRight: 4, verticalAlign: 'middle' }} />
-            सिर्फ देखने के लिए • Read-Only
+            दबाकर सुधारें • Tap entry to edit
           </span>
         </div>
 
@@ -76,8 +187,14 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               selectedCustomer.creditLimit > 0 && (
                 <div style={{ fontSize: 12, marginTop: 4, opacity: 0.95 }}>
                   लिमिट / Limit: ₹{formatRupees(selectedCustomer.creditLimit)}
+                  {overLimit ? ' • पार / Exceeded' : ''}
                 </div>
               )}
+            {isCustOverdue && (
+              <div style={{ fontSize: 12, marginTop: 3, color: '#fef08a', fontWeight: 600 }}>
+                {custOverdueDays} दिन बाकी / {custOverdueDays}d overdue
+              </div>
+            )}
           </div>
           <div style={{ textAlign: 'right' }}>
             <div style={{ fontSize: 12, opacity: 0.88 }}>
@@ -95,7 +212,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             target="_blank"
             rel="noopener noreferrer"
             className="remind-btn"
-            style={{ alignSelf: 'flex-start', padding: '10px 16px', fontSize: 15 }}
+            style={{ alignSelf: 'flex-start', padding: '10px 16px', fontSize: 15, minHeight: 48 }}
           >
             <MessageCircle size={18} />
             <span>
@@ -104,10 +221,20 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           </a>
         )}
 
+        {editSuccessVisible && (
+          <div className="edit-success-banner" role="status">
+            <Check size={18} />
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 15 }}>सुधार दिया</div>
+              <div style={{ fontSize: 12 }}>Sudhaar diya</div>
+            </div>
+          </div>
+        )}
+
         <div style={{ padding: '4px 2px' }}>
           <div style={{ fontSize: 16, fontWeight: 700 }}>लेन-देन का इतिहास</div>
           <div style={{ fontSize: 12, color: 'var(--wa-subtext)' }}>
-            Entry History (Newest first)
+            Entry History (Tap any entry to edit or delete)
           </div>
         </div>
 
@@ -121,47 +248,354 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             </div>
           </div>
         ) : (
-          history.map((entry) => {
-            const dt = formatEntryDate(entry.timestamp);
-            const isPaymentOnly = entry.type === 'payment';
-            return (
+          <div className="ledger-history-list">
+            {history.map((entry) => {
+              const dt = formatEntryDate(entry.timestamp);
+              const isPaymentOnly = entry.type === 'payment';
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  className="ledger-card ledger-entry-btn"
+                  onClick={() => openEntrySheet(entry)}
+                >
+                  <div className="ledger-entry-content">
+                    <div className="ledger-entry-date-row">
+                      <span style={{ fontSize: 16, fontWeight: 700, lineHeight: 1.3 }}>{dt.hi}</span>
+                      {entry.edited && (
+                        <span className="edited-tag">सुधारा गया / Edited</span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--wa-subtext)', lineHeight: 1.3 }}>
+                      {dt.roman}
+                    </div>
+                    <div style={{ fontSize: 14, marginTop: 2, lineHeight: 1.35 }}>
+                      {entry.goodsAmount > 0 && (
+                        <span>सामान: ₹{formatRupees(entry.goodsAmount)} </span>
+                      )}
+                      {entry.paidAmount > 0 && (
+                        <span>
+                          {entry.goodsAmount > 0 ? '• ' : ''}दिए: ₹{formatRupees(entry.paidAmount)}
+                        </span>
+                      )}
+                    </div>
+                    {entry.note && (
+                      <div className="ledger-entry-note">{entry.note}</div>
+                    )}
+                  </div>
+                  <div className="ledger-entry-right">
+                    <div style={{ textAlign: 'right' }}>
+                      <div
+                        className={`amount-badge ${isPaymentOnly ? 'payment' : ''}`}
+                        style={{ fontSize: 18 }}
+                      >
+                        {entry.netChange >= 0 ? '+' : '-'}₹
+                        {formatRupees(Math.abs(entry.netChange))}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--wa-subtext)' }}>
+                        {isPaymentOnly ? 'जमा / Payment' : 'सामान / Saaman'}
+                      </div>
+                    </div>
+                    <ChevronRight size={18} color="#64748b" />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {activeEntry && (
+          <div
+            className="modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            onClick={closeEntrySheet}
+          >
+            <div className="picker-sheet" onClick={(e) => e.stopPropagation()}>
               <div
-                key={entry.id}
-                className="ledger-card"
-                style={{ cursor: 'default', alignItems: 'flex-start' }}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                }}
               >
                 <div>
-                  <div style={{ fontSize: 16, fontWeight: 700 }}>{dt.hi}</div>
-                  <div style={{ fontSize: 12, color: 'var(--wa-subtext)' }}>{dt.roman}</div>
-                  <div style={{ fontSize: 14, marginTop: 4 }}>
-                    {entry.goodsAmount > 0 && (
-                      <span>सामान: ₹{formatRupees(entry.goodsAmount)} </span>
-                    )}
-                    {entry.paidAmount > 0 && (
-                      <span>• दिए: ₹{formatRupees(entry.paidAmount)}</span>
+                  <div style={{ fontSize: 18, fontWeight: 700 }}>
+                    {sheetStep === 'edit'
+                      ? 'एंट्री सुधारें'
+                      : sheetStep === 'delete_confirm'
+                        ? 'एंट्री हटाएँ'
+                        : 'एंट्री विवरण'}
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--wa-subtext)' }}>
+                    {sheetStep === 'edit'
+                      ? 'Entry Sudharein (Edit)'
+                      : sheetStep === 'delete_confirm'
+                        ? 'Entry Hatayein (Delete)'
+                        : 'Entry Details'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeEntrySheet}
+                  aria-label="बंद करें / Close"
+                  style={{
+                    width: 48,
+                    height: 48,
+                    borderRadius: '50%',
+                    border: '1px solid #cbd5e1',
+                    background: '#f8fafc',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <X size={22} />
+                </button>
+              </div>
+
+              {sheetStep === 'overview' && (
+                <>
+                  <div className="entry-detail-box">
+                    <div style={{ fontSize: 15, fontWeight: 700 }}>
+                      {formatEntryDate(activeEntry.timestamp).hi}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--wa-subtext)' }}>
+                      {formatEntryDate(activeEntry.timestamp).roman}
+                    </div>
+                    <div className="entry-detail-grid">
+                      <div>
+                        <div style={{ fontSize: 12, color: 'var(--wa-subtext)' }}>
+                          सामान / Goods
+                        </div>
+                        <div style={{ fontSize: 18, fontWeight: 700 }}>
+                          ₹{formatRupees(activeEntry.goodsAmount)}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 12, color: 'var(--wa-subtext)' }}>
+                          दिए / Paid
+                        </div>
+                        <div style={{ fontSize: 18, fontWeight: 700, color: '#1b5e20' }}>
+                          ₹{formatRupees(activeEntry.paidAmount)}
+                        </div>
+                      </div>
+                    </div>
+                    {activeEntry.note && (
+                      <div style={{ fontSize: 13, marginTop: 8, color: 'var(--wa-subtext)' }}>
+                        नोट / Note: {activeEntry.note}
+                      </div>
                     )}
                   </div>
-                  {entry.note && (
-                    <div style={{ fontSize: 12, color: 'var(--wa-subtext)', marginTop: 2 }}>
-                      {entry.note}
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <button
+                      type="button"
+                      className="action-btn choice"
+                      style={{ minHeight: 56 }}
+                      onClick={() => {
+                        setEditError(null);
+                        setSheetStep('edit');
+                      }}
+                    >
+                      <span className="action-hi" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <Pencil size={17} /> सुधारें
+                      </span>
+                      <span className="action-roman">Sudharein (Edit)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="action-btn cancel"
+                      style={{ minHeight: 56 }}
+                      onClick={() => setSheetStep('delete_confirm')}
+                    >
+                      <span className="action-hi" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <Trash2 size={17} /> हटाएँ
+                      </span>
+                      <span className="action-roman">Hatayein (Delete)</span>
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {sheetStep === 'delete_confirm' && (
+                <>
+                  <div className="clear-confirm-box" role="alert">
+                    <div style={{ fontSize: 17, fontWeight: 700, color: 'var(--danger)' }}>
+                      इस एंट्री को हटा दें?
+                    </div>
+                    <div style={{ fontSize: 13, color: 'var(--wa-subtext)', marginTop: 2 }}>
+                      Is entry ko hata dein?
+                    </div>
+                    <div style={{ fontSize: 14, marginTop: 8 }}>
+                      {formatEntryDate(activeEntry.timestamp).hi} • सामान ₹
+                      {formatRupees(activeEntry.goodsAmount)}, दिए ₹
+                      {formatRupees(activeEntry.paidAmount)}
+                    </div>
+                    {activeEntry.note && (
+                      <div style={{ fontSize: 12, color: 'var(--wa-subtext)', marginTop: 2 }}>
+                        {activeEntry.note}
+                      </div>
+                    )}
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <button
+                      type="button"
+                      className="action-btn cancel"
+                      style={{ minHeight: 54 }}
+                      onClick={handleConfirmDelete}
+                    >
+                      <span className="action-hi">हाँ</span>
+                      <span className="action-roman">Haan</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="action-btn choice"
+                      style={{ minHeight: 54 }}
+                      onClick={() => setSheetStep('overview')}
+                    >
+                      <span className="action-hi">नहीं</span>
+                      <span className="action-roman">Nahi</span>
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {sheetStep === 'edit' && (
+                <>
+                  <div style={{ fontSize: 12, color: 'var(--wa-subtext)' }}>
+                    {formatEntryDate(activeEntry.timestamp).hi}
+                    {activeEntry.note ? ` • ${activeEntry.note}` : ''}
+                    {' — '}तारीख और नोट नहीं बदलेंगे / Date & note stay same
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <label
+                      className={`edit-field-box ${activeField === 'goods' ? 'active' : ''}`}
+                      onClick={() => setActiveField('goods')}
+                    >
+                      <span className="edit-field-label">
+                        <strong>सामान (₹)</strong> • Goods
+                      </span>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        max={100000}
+                        step={1}
+                        value={goodsInput}
+                        onFocus={() => setActiveField('goods')}
+                        onChange={(e) => {
+                          setEditError(null);
+                          setGoodsInput(e.target.value);
+                        }}
+                        className="edit-number-input"
+                        aria-label="सामान / Goods"
+                      />
+                    </label>
+
+                    <label
+                      className={`edit-field-box ${activeField === 'paid' ? 'active' : ''}`}
+                      onClick={() => setActiveField('paid')}
+                    >
+                      <span className="edit-field-label">
+                        <strong>दिए (₹)</strong> • Paid
+                      </span>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        max={100000}
+                        step={1}
+                        value={paidInput}
+                        onFocus={() => setActiveField('paid')}
+                        onChange={(e) => {
+                          setEditError(null);
+                          setPaidInput(e.target.value);
+                        }}
+                        className="edit-number-input"
+                        aria-label="दिए / Paid"
+                      />
+                    </label>
+                  </div>
+
+                  {editError && (
+                    <div className="clear-confirm-box" role="alert" style={{ padding: '8px 12px' }}>
+                      <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--danger)' }}>
+                        {editError.hi}
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--danger)' }}>
+                        {editError.roman}
+                      </div>
                     </div>
                   )}
-                </div>
-                <div style={{ textAlign: 'right' }}>
-                  <div
-                    className={`amount-badge ${isPaymentOnly ? 'payment' : ''}`}
-                    style={{ fontSize: 18 }}
-                  >
-                    {entry.netChange >= 0 ? '+' : '-'}₹
-                    {formatRupees(Math.abs(entry.netChange))}
+
+                  <div className="numpad-grid">
+                    {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        className="numpad-key"
+                        style={{ minHeight: 48 }}
+                        onClick={() => handlePadDigit(d)}
+                      >
+                        {d}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="numpad-key"
+                      style={{ minHeight: 48, fontSize: 15, color: '#b71c1c' }}
+                      onClick={handlePadClear}
+                    >
+                      साफ़ / C
+                    </button>
+                    <button
+                      type="button"
+                      className="numpad-key"
+                      style={{ minHeight: 48 }}
+                      onClick={() => handlePadDigit('0')}
+                    >
+                      0
+                    </button>
+                    <button
+                      type="button"
+                      className="numpad-key"
+                      style={{ minHeight: 48 }}
+                      onClick={handlePadBackspace}
+                      aria-label="मिटाएँ / Backspace"
+                    >
+                      <Delete size={20} style={{ verticalAlign: 'middle' }} />
+                    </button>
                   </div>
-                  <div style={{ fontSize: 11, color: 'var(--wa-subtext)' }}>
-                    {isPaymentOnly ? 'जमा / Payment' : 'सामान / Saaman'}
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <button
+                      type="button"
+                      className="action-btn cancel"
+                      style={{ minHeight: 54 }}
+                      onClick={() => setSheetStep('overview')}
+                    >
+                      <span className="action-hi">वापस</span>
+                      <span className="action-roman">Wapas (Back)</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="action-btn confirm"
+                      style={{ minHeight: 54 }}
+                      onClick={handleSaveEdit}
+                    >
+                      <span className="action-hi">सहेजें</span>
+                      <span className="action-roman">Save</span>
+                    </button>
                   </div>
-                </div>
-              </div>
-            );
-          })
+                </>
+              )}
+            </div>
+          </div>
         )}
       </div>
     );
@@ -191,6 +625,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         <button
           type="button"
           className="ledger-tool-btn sample"
+          style={{ minHeight: 48 }}
           onClick={() => {
             setConfirmClear(false);
             setSelectedCustomerId(null);
@@ -207,6 +642,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         <button
           type="button"
           className="ledger-tool-btn clear"
+          style={{ minHeight: 48 }}
           onClick={() => setConfirmClear(true)}
         >
           <Trash2 size={16} />
@@ -229,7 +665,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             <button
               type="button"
               className="action-btn cancel"
-              style={{ minHeight: 44 }}
+              style={{ minHeight: 48 }}
               onClick={() => {
                 setConfirmClear(false);
                 setSelectedCustomerId(null);
@@ -242,7 +678,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             <button
               type="button"
               className="action-btn choice"
-              style={{ minHeight: 44 }}
+              style={{ minHeight: 48 }}
               onClick={() => setConfirmClear(false)}
             >
               <span className="action-hi">नहीं</span>
@@ -263,13 +699,16 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         <div>
           <div style={{ fontSize: 16, fontWeight: 700 }}>ग्राहक सूची (इतिहास देखने के लिए दबाएँ)</div>
           <div style={{ fontSize: 12, color: 'var(--wa-subtext)' }}>
-            Customers (Tap for entry history • Read-only)
+            Customers (Tap for entry history)
           </div>
         </div>
       </div>
 
       {sortedCustomers.length === 0 ? (
-        <div className="ledger-card" style={{ cursor: 'default', flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
+        <div
+          className="ledger-card"
+          style={{ cursor: 'default', flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}
+        >
           <div style={{ fontSize: 16, fontWeight: 700 }}>खाता खाली है।</div>
           <div style={{ fontSize: 12.5, color: 'var(--wa-subtext)' }}>
             Khata khaali hai. Upar "Sample data" dabayein ya Chat mein bolkar naya naam jodein.
@@ -290,7 +729,10 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               <button
                 type="button"
                 className="ledger-card-main"
-                onClick={() => setSelectedCustomerId(cust.id)}
+                onClick={() => {
+                  setEditSuccessVisible(false);
+                  setSelectedCustomerId(cust.id);
+                }}
               >
                 <div style={{ textAlign: 'left' }}>
                   <div style={{ fontSize: 18, fontWeight: 700 }}>{cust.nameHi}</div>
@@ -344,6 +786,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                     target="_blank"
                     rel="noopener noreferrer"
                     className="remind-btn"
+                    style={{ minHeight: 48 }}
                   >
                     <MessageCircle size={16} />
                     <span>याद दिलाएँ / Yaad dilayein • Remind</span>

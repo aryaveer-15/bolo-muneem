@@ -450,3 +450,142 @@ export function buildWhatsAppReminderUrl(customer: Customer, shopName = 'Dukaan'
   const message = `Namaste, aapka ${shopName} mein ${amount} rupaye baaki hai. Jab suvidha ho, de dijiye. Dhanyavaad.`;
   return `https://wa.me/?text=${encodeURIComponent(message)}`;
 }
+
+export const MAX_ENTRY_AMOUNT = 100000;
+
+export function validateEntryAmounts(
+  goodsAmount: number,
+  paidAmount: number,
+): { valid: boolean; errorHi?: string; errorRoman?: string } {
+  const validNums =
+    Number.isFinite(goodsAmount) &&
+    Number.isFinite(paidAmount) &&
+    Number.isInteger(goodsAmount) &&
+    Number.isInteger(paidAmount) &&
+    goodsAmount >= 0 &&
+    paidAmount >= 0 &&
+    goodsAmount <= MAX_ENTRY_AMOUNT &&
+    paidAmount <= MAX_ENTRY_AMOUNT &&
+    !(goodsAmount === 0 && paidAmount === 0);
+
+  if (!validNums) {
+    return {
+      valid: false,
+      errorHi: 'यह सही नहीं लग रहा',
+      errorRoman: 'Yeh sahi nahi lag raha',
+    };
+  }
+  return { valid: true };
+}
+
+export function recalculateCustomerFromEntries(
+  customer: Customer,
+  entries: LedgerEntry[],
+): Customer {
+  const custEntries = entries
+    .filter((e) => e.customerId === customer.id)
+    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+  const balance = custEntries.reduce(
+    (sum, entry) => sum + (entry.goodsAmount - entry.paidAmount),
+    0,
+  );
+  const lastEntryDate = custEntries[0]?.timestamp ?? customer.createdAt;
+
+  return {
+    ...customer,
+    balance,
+    lastEntryDate,
+  };
+}
+
+export function editLedgerEntry(
+  customers: Customer[],
+  entries: LedgerEntry[],
+  entryId: string,
+  amounts: { goodsAmount: number; paidAmount: number },
+): {
+  ok: boolean;
+  customers: Customer[];
+  entries: LedgerEntry[];
+  updatedEntry: LedgerEntry | null;
+  errorHi?: string;
+  errorRoman?: string;
+} {
+  const validation = validateEntryAmounts(amounts.goodsAmount, amounts.paidAmount);
+  if (!validation.valid) {
+    return {
+      ok: false,
+      customers,
+      entries,
+      updatedEntry: null,
+      errorHi: validation.errorHi,
+      errorRoman: validation.errorRoman,
+    };
+  }
+
+  const target = entries.find((e) => e.id === entryId);
+  if (!target) {
+    return { ok: false, customers, entries, updatedEntry: null };
+  }
+
+  const { goodsAmount, paidAmount } = amounts;
+  const netChange = goodsAmount - paidAmount;
+  const type: LedgerEntry['type'] =
+    goodsAmount > 0 && paidAmount > 0
+      ? 'mixed'
+      : goodsAmount > 0
+        ? 'credit'
+        : 'payment';
+
+  const updatedEntry: LedgerEntry = {
+    ...target,
+    goodsAmount,
+    paidAmount,
+    netChange,
+    type,
+    edited: true,
+  };
+
+  const nextEntries = entries.map((e) => (e.id === entryId ? updatedEntry : e));
+  const nextCustomers = customers.map((c) =>
+    c.id === target.customerId ? recalculateCustomerFromEntries(c, nextEntries) : c,
+  );
+
+  saveLedger(nextCustomers, nextEntries);
+  return {
+    ok: true,
+    customers: nextCustomers,
+    entries: nextEntries,
+    updatedEntry,
+  };
+}
+
+export function deleteLedgerEntry(
+  customers: Customer[],
+  entries: LedgerEntry[],
+  entryId: string,
+): {
+  ok: boolean;
+  customers: Customer[];
+  entries: LedgerEntry[];
+  removed: LedgerEntry | null;
+} {
+  const target = entries.find((e) => e.id === entryId);
+  if (!target) {
+    return { ok: false, customers, entries, removed: null };
+  }
+
+  const nextEntries = entries.filter((e) => e.id !== entryId);
+  const nextCustomers = customers.map((c) =>
+    c.id === target.customerId ? recalculateCustomerFromEntries(c, nextEntries) : c,
+  );
+
+  saveLedger(nextCustomers, nextEntries);
+  return {
+    ok: true,
+    customers: nextCustomers,
+    entries: nextEntries,
+    removed: target,
+  };
+}
