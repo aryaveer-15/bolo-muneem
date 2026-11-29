@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Database,
   Delete,
+  FileText,
   MessageCircle,
   Pencil,
   Trash2,
@@ -18,6 +19,7 @@ import {
   validateEntryAmounts,
 } from '../services/ledgerStore';
 import { formatEntryDate } from '../utils/dateFormat';
+import { buildWhatsAppStatementUrl } from '../utils/statementShare';
 
 function formatRupees(n: number): string {
   return Math.round(n).toLocaleString('en-IN');
@@ -206,20 +208,34 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           </div>
         </div>
 
-        {selectedCustomer.balance > 0 && (
+        <div className="customer-share-actions">
+          {selectedCustomer.balance > 0 && (
+            <a
+              href={buildWhatsAppReminderUrl(selectedCustomer, 'Dukaan')}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="remind-btn customer-share-btn"
+            >
+              <MessageCircle size={18} />
+              <span className="customer-share-label">
+                <strong>याद दिलाएँ</strong>
+                <span>Yaad dilayein</span>
+              </span>
+            </a>
+          )}
           <a
-            href={buildWhatsAppReminderUrl(selectedCustomer, 'Dukaan')}
+            href={buildWhatsAppStatementUrl(selectedCustomer, entries)}
             target="_blank"
             rel="noopener noreferrer"
-            className="remind-btn"
-            style={{ alignSelf: 'flex-start', padding: '10px 16px', fontSize: 15, minHeight: 48 }}
+            className="statement-btn customer-share-btn"
           >
-            <MessageCircle size={18} />
-            <span>
-              <strong>याद दिलाएँ</strong> • Yaad dilayein / Remind
+            <FileText size={18} />
+            <span className="customer-share-label">
+              <strong>हिसाब भेजें</strong>
+              <span>Hisaab bhejein</span>
             </span>
           </a>
-        )}
+        </div>
 
         {editSuccessVisible && (
           <div className="edit-success-banner" role="status">

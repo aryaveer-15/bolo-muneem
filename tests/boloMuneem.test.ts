@@ -9,6 +9,10 @@ import { matchCustomer } from '../src/utils/fuzzyMatch.ts';
 import { createSeedData } from '../src/services/ledgerStore.ts';
 import { parseUtteranceLocal } from '../src/services/nluService.ts';
 import { handleAction, processNluResult, EngineState } from '../src/services/chatEngine.ts';
+import {
+  buildCustomerStatementMessage,
+  buildWhatsAppStatementUrl,
+} from '../src/utils/statementShare.ts';
 
 function freshState(): EngineState {
   const seed = createSeedData();
@@ -1054,4 +1058,116 @@ test('Ledger entry edit, delete, validation, recalculation, and localStorage rel
   } finally {
     (globalThis as { window?: unknown }).window = prevWindow;
   }
+});
+
+test('Statement message builder formats balance, newest 5 entries, notes, advance, and empty history', () => {
+  const daysAgo = (d: number) => {
+    const dt = new Date();
+    dt.setDate(dt.getDate() - d);
+    dt.setHours(10, 0, 0, 0);
+    return dt.toISOString();
+  };
+
+  const sharma = {
+    id: 'cust-sharma',
+    name: 'Sharma ji',
+    nameHi: 'शर्मा जी',
+    balance: 800,
+    lastEntryDate: daysAgo(1),
+    createdAt: daysAgo(60),
+  };
+
+  // 6 entries: only newest 5 should appear, newest first; notes only when present
+  const sixEntries = [
+    {
+      id: 'e1',
+      customerId: 'cust-sharma',
+      customerName: 'Sharma ji',
+      type: 'credit' as const,
+      goodsAmount: 100,
+      paidAmount: 0,
+      netChange: 100,
+      timestamp: daysAgo(40),
+      note: 'सबसे पुराना नोट (बाहर रहना चाहिए)',
+    },
+    {
+      id: 'e2',
+      customerId: 'cust-sharma',
+      customerName: 'Sharma ji',
+      type: 'credit' as const,
+      goodsAmount: 250,
+      paidAmount: 0,
+      netChange: 250,
+      timestamp: daysAgo(28),
+      note: 'चाय पत्ती',
+    },
+    {
+      id: 'e3',
+      customerId: 'cust-sharma',
+      customerName: 'Sharma ji',
+      type: 'mixed' as const,
+      goodsAmount: 400,
+      paidAmount: 150,
+      netChange: 250,
+      timestamp: daysAgo(19),
+    },
+    {
+      id: 'e4',
+      customerId: 'cust-sharma',
+      customerName: 'Sharma ji',
+      type: 'credit' as const,
+      goodsAmount: 350,
+      paidAmount: 0,
+      netChange: 350,
+      timestamp: daysAgo(12),
+      note: 'चावल और चीनी',
+    },
+    {
+      id: 'e5',
+      customerId: 'cust-sharma',
+      customerName: 'Sharma ji',
+      type: 'payment' as const,
+      goodsAmount: 0,
+      paidAmount: 200,
+      netChange: -200,
+      timestamp: daysAgo(7),
+      note: 'नकद जमा',
+    },
+    {
+      id: 'e6',
+      customerId: 'cust-sharma',
+      customerName: 'Sharma ji',
+      type: 'mixed' as const,
+      goodsAmount: 250,
+      paidAmount: 100,
+      netChange: 150,
+      timestamp: daysAgo(1),
+      note: 'आटा, तेल और दाल',
+    },
+  ];
+
+  const msg = buildCustomerStatementMessage(sharma, sixEntries);
+  assert.ok(msg.startsWith('नमस्ते शर्मा जी, आपका हिसाब:\nकुल बाकी: ₹800\nपिछली 5 एंट्री:\n'));
+  assert.ok(msg.endsWith('\nधन्यवाद'));
+  assert.ok(msg.includes('सामान ₹250, दिए ₹100 (आटा, तेल और दाल)'));
+  assert.ok(msg.includes('सामान ₹400, दिए ₹150\n')); // no note -> no trailing ()
+  assert.ok(!msg.includes('सबसे पुराना नोट'));
+
+  // Order check: newest (e6: आटा, तेल और दाल) appears before older (e2: चाय पत्ती)
+  assert.ok(msg.indexOf('आटा, तेल और दाल') < msg.indexOf('चाय पत्ती'));
+
+  // URL uses https://wa.me/?text= with encodeURIComponent
+  const url = buildWhatsAppStatementUrl(sharma, sixEntries);
+  assert.ok(url.startsWith('https://wa.me/?text='));
+  assert.equal(decodeURIComponent(url.replace('https://wa.me/?text=', '')), msg);
+
+  // Advance balance (< 0) shows "एडवांस ₹X" instead of negative number
+  const advCustomer = { ...sharma, balance: -250 };
+  const advMsg = buildCustomerStatementMessage(advCustomer, sixEntries);
+  assert.ok(advMsg.includes('एडवांस ₹250'));
+  assert.ok(!advMsg.includes('-250'));
+
+  // No entries: only balance line + धन्यवाद (no "पिछली 5 एंट्री:")
+  const emptyMsg = buildCustomerStatementMessage({ ...sharma, balance: 0 }, []);
+  assert.equal(emptyMsg, 'नमस्ते शर्मा जी, आपका हिसाब:\nकुल बाकी: ₹0\nधन्यवाद');
 });
