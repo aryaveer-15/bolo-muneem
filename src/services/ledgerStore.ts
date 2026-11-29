@@ -201,14 +201,14 @@ export function loadLedger(): { customers: Customer[]; entries: LedgerEntry[] } 
   try {
     const rawCust = window.localStorage.getItem(CUSTOMERS_KEY);
     const rawEnt = window.localStorage.getItem(ENTRIES_KEY);
-    if (!rawCust || !rawEnt) {
+    if (rawCust === null || rawEnt === null) {
       const seed = createSeedData();
       saveLedger(seed.customers, seed.entries);
       return seed;
     }
     const customers = JSON.parse(rawCust) as Customer[];
     const entries = JSON.parse(rawEnt) as LedgerEntry[];
-    if (!Array.isArray(customers) || !Array.isArray(entries) || customers.length === 0) {
+    if (!Array.isArray(customers) || !Array.isArray(entries)) {
       const seed = createSeedData();
       saveLedger(seed.customers, seed.entries);
       return seed;
@@ -373,4 +373,37 @@ export function getLatestEntry(entries: LedgerEntry[]): LedgerEntry | null {
   return [...entries].sort(
     (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
   )[0];
+}
+
+export function setCustomerLimit(
+  customers: Customer[],
+  customerId: string,
+  creditLimit: number,
+): Customer[] {
+  return customers.map((c) => (c.id === customerId ? { ...c, creditLimit } : c));
+}
+
+export function getDuesList(
+  customers: Customer[],
+  now = new Date(),
+): { items: OverdueItem[]; total: number } {
+  const items = customers
+    .filter((c) => c.balance > 0)
+    .map((c) => ({
+      customerId: c.id,
+      name: c.name,
+      nameHi: c.nameHi,
+      amount: c.balance,
+      daysPending: getDaysPending(c.lastEntryDate, now),
+    }))
+    .sort((a, b) => b.amount - a.amount);
+
+  const total = items.reduce((sum, item) => sum + item.amount, 0);
+  return { items, total };
+}
+
+export function buildWhatsAppReminderUrl(customer: Customer, shopName = 'Dukaan'): string {
+  const amount = Math.round(customer.balance);
+  const message = `Namaste, aapka ${shopName} mein ${amount} rupaye baaki hai. Jab suvidha ho, de dijiye. Dhanyavaad.`;
+  return `https://wa.me/?text=${encodeURIComponent(message)}`;
 }

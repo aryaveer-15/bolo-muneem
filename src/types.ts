@@ -1,9 +1,11 @@
 export type IntentType =
   | 'record_entry'
   | 'ask_balance'
+  | 'dues_list'
   | 'overdue_list'
   | 'history'
   | 'payment_received'
+  | 'set_limit'
   | 'undo'
   | 'confirm_yes'
   | 'confirm_no'
@@ -26,6 +28,7 @@ export interface Customer {
   name: string;
   nameHi: string;
   balance: number;
+  creditLimit?: number;
   lastEntryDate: string;
   createdAt: string;
 }
@@ -110,7 +113,8 @@ export type PendingFlow =
       customerId: string;
       customerName: string;
       customerNameHi: string;
-      mode: 'credit' | 'payment';
+      mode: 'credit' | 'payment' | 'limit';
+      preservedPaid?: number;
       secondPart?: string | null;
     }
   | {

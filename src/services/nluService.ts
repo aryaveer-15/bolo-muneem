@@ -3,7 +3,9 @@ import {
   extractNumbers,
   ExtractedNumber,
   extractTimeAmountCandidates,
+  extractTimeOrDateTokens,
   normalizeNumberWords,
+  TimeOrDateToken,
 } from '../utils/numberParser';
 
 const YES_PATTERNS =
@@ -51,22 +53,44 @@ const OVERDUE_KEYWORDS = [
   'din se jyada',
   'din se upar',
   'din ho gaye',
+  'purane baaki',
+  'purana baaki',
+  'zyada din',
+  'din se baaki',
+  'दिन से ज्यादा',
+  'दिन से ज़्यादा',
+  'दिन से ऊपर',
+  'पुराने बाकी',
+  'ज़्यादा दिन',
+  'ज्यादा दिन',
+];
+
+const DUES_KEYWORDS = [
+  'sabka hisaab',
+  'sabka hisab',
+  'sabka baaki',
+  'sabka baki',
+  'kaun kaun ka baaki',
+  'kaun kaun baaki',
   'kaun kaun',
   'kon kon',
   'kaun-kaun',
   'kis kis',
-  'purane baaki',
-  'purana baaki',
-  'zyada baaki',
-  'दिन से ज्यादा',
-  'दिन से ज़्यादा',
-  'दिन से ऊपर',
+  'kiska kitna baaki',
+  'kiska baaki',
+  'dues list',
+  'all dues',
+  'सबका हिसाब',
+  'सबका बाकी',
+  'कौन कौन का बाकी',
+  'कौन-कौन का बाकी',
   'कौन कौन',
   'कौन-कौन',
   'किस किस',
-  'पुराने बाकी',
-  'ज़्यादा दिन',
+  'किसका बाकी',
 ];
+
+const LIMIT_KEYWORDS = ['limit', 'लिमिट', 'सीमा'];
 
 const HISTORY_KEYWORDS = [
   'entries',
@@ -76,13 +100,16 @@ const HISTORY_KEYWORDS = [
   'hisaab',
   'khata',
   'pichhli',
+  'pichhle',
   'pichli',
+  'pichle',
   'purani entry',
   'एंट्री',
   'एंट्रीज',
   'हिसाब',
   'खाता',
   'पिछली',
+  'पिछले',
   'रिकॉर्ड',
 ];
 
@@ -114,6 +141,7 @@ const GOODS_KEYWORDS = [
   'liya',
   'liye',
   'lee',
+  'lekar',
   'kharida',
   'khareeda',
   'udhaar',
@@ -134,6 +162,7 @@ const GOODS_KEYWORDS = [
   'समान',
   'लिया',
   'लिए',
+  'लेकर',
   'खरीदा',
   'उधार',
   'लिख',
@@ -146,6 +175,8 @@ const GOODS_KEYWORDS = [
 const PAYMENT_KEYWORDS = [
   'diye',
   'diya',
+  'dekar',
+  'de kar',
   'de diya',
   'de diye',
   'wapas',
@@ -161,6 +192,8 @@ const PAYMENT_KEYWORDS = [
   'payment',
   'दिए',
   'दिया',
+  'देकर',
+  'दे कर',
   'दे दिए',
   'दे दिया',
   'वापस',
@@ -228,13 +261,22 @@ const STOP_NAME_TOKENS = new Set([
   'tha',
   'the',
   'pichhli',
+  'pichhle',
   'pichli',
+  'pichle',
   'entries',
   'entry',
   'history',
   'balance',
   'hisab',
   'hisaab',
+  'limit',
+  'rakho',
+  'rakh',
+  'set',
+  'kar',
+  'do',
+  'sabka',
   'batao',
   'dikhao',
   'likho',
@@ -260,8 +302,16 @@ const STOP_NAME_TOKENS = new Set([
   'हैं',
   'था',
   'पिछली',
+  'पिछले',
   'एंट्री',
   'हिसाब',
+  'लिमिट',
+  'सीमा',
+  'रखो',
+  'रख',
+  'कर',
+  'दो',
+  'सबका',
   'बताओ',
   'दिखाओ',
   'लिखो',
@@ -295,6 +345,8 @@ function splitCompoundUtterance(text: string): { first: string; second: string |
   const secondIsDistinctQuery =
     includesAny(secondLower, BALANCE_KEYWORDS) ||
     includesAny(secondLower, OVERDUE_KEYWORDS) ||
+    includesAny(secondLower, DUES_KEYWORDS) ||
+    includesAny(secondLower, LIMIT_KEYWORDS) ||
     includesAny(secondLower, HISTORY_KEYWORDS) ||
     includesAny(secondLower, UNDO_KEYWORDS);
 
@@ -367,59 +419,122 @@ function extractCustomerCandidate(text: string, numbers: ExtractedNumber[]): str
   return null;
 }
 
+function classifyNumberSlot(
+  lower: string,
+  start: number,
+  end: number,
+): 'goods' | 'paid' | 'unknown' {
+  const after = lower.slice(end, Math.min(lower.length, end + 42));
+  const before = lower.slice(Math.max(0, start - 24), start);
+
+  const looksPaid =
+    /(?:^|[\s,])(?:rupaye|rupees|rs|रुपये|रुपए)?\s*(?:diye|diya|dekar|de\s*kar|wapas|vapas|jama|paid|gave|दिए|दिया|देकर|दे\s*कर|वापस|जमा)(?=$|\s|[.,!?।])/i.test(
+      after,
+    ) || /(?:paid|jama|जमा)\s*$/i.test(before);
+
+  const looksGoods =
+    /(?:^|[\s,])(?:(?:sau|सौ|hazaar|हजार|हज़ार)\s+)?(?:rupaye|rupees|rs|रुपये|रुपए)?\s*(?:ka\s+saaman|ka\s+saman|saaman|saman|udhaar|udhar|का\s+सामान|का\s+समान|सामान|समान|उधार|goods)(?=$|\s|[.,!?।])/i.test(
+      after,
+    ) || /(?:goods|saaman|सामान|समान)\s*$/i.test(before);
+
+  if (looksGoods && !looksPaid) return 'goods';
+  if (looksPaid && !looksGoods) return 'paid';
+  if (looksGoods) return 'goods';
+  if (looksPaid) return 'paid';
+  return 'unknown';
+}
+
 function assignAmounts(
   text: string,
   numbers: ExtractedNumber[],
+  timeTokens: TimeOrDateToken[],
   intent: IntentType,
-): { amount: number | null; paid: number | null } {
+): {
+  amount: number | null;
+  paid: number | null;
+  unresolvedTimeCandidates: [number, number] | null;
+} {
   if (intent === 'payment_received') {
+    if (timeTokens.length > 0) {
+      return {
+        amount: null,
+        paid: null,
+        unresolvedTimeCandidates: timeTokens[0].candidates ?? [275, 345],
+      };
+    }
     const val = numbers[0]?.value ?? null;
-    return { amount: val, paid: val };
+    return { amount: val, paid: val, unresolvedTimeCandidates: null };
   }
 
   if (intent !== 'record_entry') {
-    return { amount: null, paid: null };
+    return { amount: null, paid: null, unresolvedTimeCandidates: null };
   }
 
-  if (numbers.length === 0) {
-    return { amount: null, paid: null };
-  }
-
-  if (numbers.length === 1) {
-    // Check if the single number explicitly precedes payment verb instead of goods
-    return { amount: numbers[0].value, paid: 0 };
-  }
-
-  // Multiple numbers: look at context after each number to distinguish goods vs paid
   const lower = text.toLowerCase();
   let goodsAmount: number | null = null;
   let paidAmount: number | null = null;
+  const unassigned: ExtractedNumber[] = [];
 
   for (const n of numbers) {
-    const after = lower.slice(n.end, Math.min(lower.length, n.end + 32));
-    const before = lower.slice(Math.max(0, n.start - 20), n.start);
-    const looksPaid =
-      /\b(?:diye|diya|wapas|vapas|jama|paid|gave|दिए|दिया|वापस|जमा)\b/.test(after) ||
-      /\b(?:paid|jama|जमा)\b/.test(before);
-    const looksGoods =
-      /\b(?:ka\s+saaman|ka\s+saman|saaman|saman|udhaar|udhar|का\s+सामान|सामान|समान|उधार|goods)\b/.test(
-        after,
-      ) || /\b(?:goods|saaman|सामान)\b/.test(before);
-
-    if (looksGoods && goodsAmount === null) {
+    const slot = classifyNumberSlot(lower, n.start, n.end);
+    if (slot === 'goods' && goodsAmount === null) {
       goodsAmount = n.value;
-    } else if (looksPaid && paidAmount === null) {
+    } else if (slot === 'paid' && paidAmount === null) {
       paidAmount = n.value;
+    } else {
+      unassigned.push(n);
     }
   }
 
-  if (goodsAmount === null) goodsAmount = numbers[0].value;
-  if (paidAmount === null) {
-    const other = numbers.find((n) => n.value !== goodsAmount) ?? numbers[1];
-    paidAmount = other ? other.value : 0;
+  // If a time-like or date-like token appeared, it occupies its slot (default: goods),
+  // so NEVER move remaining/paid numbers into the goods slot and NEVER confirm blindly.
+  if (timeTokens.length > 0) {
+    const candidates = timeTokens[0].candidates ?? [275, 345];
+    const timeSlot = classifyNumberSlot(lower, timeTokens[0].start, timeTokens[0].end);
+
+    if (timeSlot === 'paid' && goodsAmount !== null) {
+      return {
+        amount: goodsAmount,
+        paid: null,
+        unresolvedTimeCandidates: candidates,
+      };
+    }
+
+    // Time token occupies goods slot (or unknown slot when goodsAmount is unresolved)
+    return {
+      amount: goodsAmount,
+      paid: paidAmount ?? 0,
+      unresolvedTimeCandidates: candidates,
+    };
   }
 
-  return { amount: goodsAmount, paid: paidAmount };
+  if (numbers.length === 0) {
+    return { amount: null, paid: null, unresolvedTimeCandidates: null };
+  }
+
+  if (numbers.length === 1) {
+    if (paidAmount !== null && goodsAmount === null) {
+      return { amount: null, paid: paidAmount, unresolvedTimeCandidates: null };
+    }
+    return {
+      amount: goodsAmount ?? numbers[0].value,
+      paid: 0,
+      unresolvedTimeCandidates: null,
+    };
+  }
+
+  if (goodsAmount === null) {
+    goodsAmount = unassigned.shift()?.value ?? numbers[0].value;
+  }
+  if (paidAmount === null) {
+    paidAmount =
+      unassigned.shift()?.value ??
+      numbers.find((n) => n.value !== goodsAmount)?.value ??
+      numbers[1].value ??
+      0;
+  }
+
+  return { amount: goodsAmount, paid: paidAmount, unresolvedTimeCandidates: null };
 }
 
 export function parseUtteranceLocal(
@@ -471,12 +586,15 @@ export function parseUtteranceLocal(
   const { first, second } = splitCompoundUtterance(normalizedTranscript);
   const lower = first.toLowerCase();
   const numbers = extractNumbers(first);
-  const timeCandidates = extractTimeAmountCandidates(first);
+  const timeTokens = extractTimeOrDateTokens(first);
+  const timeCandidates = timeTokens[0]?.candidates ?? extractTimeAmountCandidates(first);
 
   let intent: IntentType = 'unknown';
 
   const hasUndo = includesAny(lower, UNDO_KEYWORDS);
   const hasOverdue = includesAny(lower, OVERDUE_KEYWORDS);
+  const hasDues = includesAny(lower, DUES_KEYWORDS);
+  const hasLimit = includesAny(lower, LIMIT_KEYWORDS);
   const hasHistory = includesAny(lower, HISTORY_KEYWORDS);
   const hasBalance = includesAny(lower, BALANCE_KEYWORDS);
   const hasGoods = includesAny(lower, GOODS_KEYWORDS);
@@ -487,6 +605,10 @@ export function parseUtteranceLocal(
     intent = 'undo';
   } else if (hasOverdue) {
     intent = 'overdue_list';
+  } else if (hasDues) {
+    intent = 'dues_list';
+  } else if (hasLimit) {
+    intent = 'set_limit';
   } else if (hasHistory) {
     intent = 'history';
   } else if (hasBalance && !hasGoods && !hasPayment) {
@@ -503,7 +625,9 @@ export function parseUtteranceLocal(
   }
 
   const customer =
-    intent === 'overdue_list' ? null : extractCustomerCandidate(first, numbers);
+    intent === 'overdue_list' || intent === 'dues_list'
+      ? null
+      : extractCustomerCandidate(first, numbers);
 
   if (intent === 'overdue_list') {
     const days = numbers[0]?.value ?? 30;
@@ -515,6 +639,30 @@ export function parseUtteranceLocal(
       days,
       confidence: Math.min(0.95, speechConf),
       secondPart: second,
+    };
+  }
+
+  if (intent === 'dues_list') {
+    return {
+      intent,
+      customer: null,
+      amount: null,
+      paid: null,
+      confidence: Math.min(0.95, speechConf),
+      secondPart: second,
+    };
+  }
+
+  if (intent === 'set_limit') {
+    const limitAmt = numbers[0]?.value ?? null;
+    return {
+      intent,
+      customer,
+      amount: limitAmt,
+      paid: null,
+      confidence: customer ? Math.min(0.95, speechConf) : 0.42,
+      secondPart: second,
+      timeAmountCandidates: limitAmt === null ? timeCandidates : null,
     };
   }
 
@@ -556,8 +704,13 @@ export function parseUtteranceLocal(
   }
 
   if (intent === 'record_entry' || intent === 'payment_received') {
-    const { amount, paid } = assignAmounts(first, numbers, intent);
-    // Keep speechConf when customer is present so missing-amount triggers "Kitne rupaye? 275 ya 345?" + number pad
+    const { amount, paid, unresolvedTimeCandidates } = assignAmounts(
+      first,
+      numbers,
+      timeTokens,
+      intent,
+    );
+    // Keep speechConf when customer is present so missing-amount triggers "Kitne ka saaman? 275 ya 345?" + number pad
     const confidence = customer ? Math.min(0.95, speechConf) : 0.42;
 
     return {
@@ -567,7 +720,8 @@ export function parseUtteranceLocal(
       paid,
       confidence,
       secondPart: second,
-      timeAmountCandidates: amount === null && paid === null ? timeCandidates : null,
+      timeAmountCandidates:
+        unresolvedTimeCandidates ?? (amount === null ? timeCandidates : null),
     };
   }
 
@@ -626,7 +780,7 @@ Pending confirmation active: ${Boolean(options?.hasPendingConfirmation)}.
 
 Parse the shopkeeper's Hinglish/Hindi/English transcript into JSON with fields:
 {
-  "intent": "record_entry" | "ask_balance" | "overdue_list" | "history" | "payment_received" | "undo" | "confirm_yes" | "confirm_no" | "unknown",
+  "intent": "record_entry" | "ask_balance" | "dues_list" | "overdue_list" | "history" | "payment_received" | "set_limit" | "undo" | "confirm_yes" | "confirm_no" | "unknown",
   "customer": string | null,
   "amount": number | null,
   "paid": number | null,
@@ -638,7 +792,7 @@ Parse the shopkeeper's Hinglish/Hindi/English transcript into JSON with fields:
 
 Indian numbers: dedh sau=150, dhai sau=250, sawa do sau=225, paune teen sau=275, saade teen sau=350, do hazaar=2000.
 If two intents are spoken at once, parse the first into the main fields and put the remaining clause in "secondPart".
-Transcript: ${JSON.stringify(transcript)}`;
+Transcript: ${JSON.stringify(normalizeNumberWords(transcript))}`;
 
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
@@ -671,11 +825,14 @@ Transcript: ${JSON.stringify(transcript)}`;
         ? options.speechConfidence
         : 0.92;
 
+    const resolvedAmount = typeof parsed.amount === 'number' ? parsed.amount : local.amount;
+    const resolvedPaid = typeof parsed.paid === 'number' ? parsed.paid : local.paid;
+
     return {
       intent: parsed.intent,
       customer: parsed.customer ?? local.customer,
-      amount: typeof parsed.amount === 'number' ? parsed.amount : local.amount,
-      paid: typeof parsed.paid === 'number' ? parsed.paid : local.paid,
+      amount: resolvedAmount,
+      paid: resolvedPaid,
       confidence: Math.min(
         speechConf,
         typeof parsed.confidence === 'number' ? parsed.confidence : local.confidence,
@@ -683,6 +840,8 @@ Transcript: ${JSON.stringify(transcript)}`;
       count: parsed.count ?? local.count,
       days: parsed.days ?? local.days,
       secondPart: parsed.secondPart ?? local.secondPart,
+      timeAmountCandidates:
+        resolvedAmount === null && resolvedPaid === null ? local.timeAmountCandidates : null,
     };
   } catch {
     return local;

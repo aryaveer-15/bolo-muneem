@@ -654,3 +654,110 @@ body,
 .numpad-key:active {
   background-color: #e2e8f0;
 }
+
+.tts-toggle-btn {
+  margin-left: auto;
+  background-color: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 20px;
+  padding: 6px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.ledger-tools-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.ledger-tool-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1.5px solid #cbd5e1;
+  background-color: #ffffff;
+  cursor: pointer;
+  font-family: inherit;
+  text-align: left;
+}
+
+.ledger-tool-btn.sample {
+  border-color: #80cbc4;
+  color: var(--wa-teal-dark);
+  background-color: #f0fdfa;
+}
+
+.ledger-tool-btn.clear {
+  border-color: #fecaca;
+  color: var(--danger);
+  background-color: #fef2f2;
+}
+
+.clear-confirm-box {
+  background-color: #fff5f5;
+  border: 1.5px solid #fca5a5;
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.ledger-card-wrap {
+  background-color: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+
+.ledger-card-main {
+  width: 100%;
+  background: transparent;
+  border: none;
+  padding: 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.ledger-card-main:active {
+  background-color: #f8fafc;
+}
+
+.ledger-card-footer {
+  border-top: 1px solid #f1f5f9;
+  padding: 8px 14px 10px;
+  background-color: #fafafa;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.remind-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 20px;
+  background-color: #e7f8ef;
+  color: #075e54;
+  border: 1.5px solid #25d366;
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.remind-btn:active {
+  transform: scale(0.97);
+}

@@ -62,21 +62,32 @@ export function normalizeNumberWords(input: string): string {
   });
 }
 
-const TIME_PATTERN = /^\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:am|pm))?$/i;
+const TIME_COLON_PATTERN = /^\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:am|pm))?$/i;
+const TIME_DOT_PATTERN = /^(\d{1,2})\.(\d{2})$/;
 const DATE_PATTERN = /^\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?$/;
 
 export function isTimeOrDateToken(raw: string): boolean {
   const trimmed = raw.trim();
-  return TIME_PATTERN.test(trimmed) || DATE_PATTERN.test(trimmed);
+  if (TIME_COLON_PATTERN.test(trimmed) || DATE_PATTERN.test(trimmed)) {
+    return true;
+  }
+  const dotMatch = trimmed.match(TIME_DOT_PATTERN);
+  if (dotMatch) {
+    const h = parseInt(dotMatch[1], 10);
+    const mm = parseInt(dotMatch[2], 10);
+    return h <= 23 && mm < 60;
+  }
+  return false;
 }
 
 /**
- * If a transcript has a time-like pattern like "3:45" (e.g. Chrome mishearing "paune teen sau"),
- * returns the two most likely rupee interpretations [a, b], e.g. [275, 345].
+ * If a transcript has a time-like pattern like "3:45", "3.45", or "3-45"
+ * (e.g. Chrome mishearing "paune teen sau"), returns the two most likely
+ * rupee interpretations [a, b], e.g. [275, 345].
  */
 export function extractTimeAmountCandidates(text: string): [number, number] | null {
   const normalized = normalizeDevanagariDigits(text);
-  const m = normalized.match(/\b(\d{1,2}):(\d{2})\b/);
+  const m = normalized.match(/\b(\d{1,2})[:.-](\d{2})\b/);
   if (!m) return null;
   const h = parseInt(m[1], 10);
   const mm = parseInt(m[2], 10);
@@ -95,6 +106,24 @@ export function extractTimeAmountCandidates(text: string): [number, number] | nu
     return [saadeVal, literal];
   }
   return [275, 345];
+}
+
+export interface TimeOrDateToken {
+  raw: string;
+  start: number;
+  end: number;
+  candidates: [number, number] | null;
+}
+
+export function extractTimeOrDateTokens(text: string): TimeOrDateToken[] {
+  return tokenize(text)
+    .filter((t) => t.isTimeOrDate)
+    .map((t) => ({
+      raw: t.raw,
+      start: t.start,
+      end: t.end,
+      candidates: extractTimeAmountCandidates(t.raw),
+    }));
 }
 
 const HINDI_UNITS_ROMAN: Record<string, number> = {
@@ -264,9 +293,9 @@ interface Token {
 function tokenize(text: string): Token[] {
   const normalizedDigits = normalizeDevanagariDigits(text);
   const tokens: Token[] = [];
-  // Match time/date patterns intact first so they are NEVER split into two numbers!
+  // Match time/date patterns (3:45, 3.45, 3-45, 12/05/2026) intact first so they are NEVER split!
   const regex =
-    /\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:am|pm))?\b|\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b|\d[\d,]*(?:\.\d+)?|[\p{L}\p{M}]+/giu;
+    /\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:am|pm))?\b|\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b|\b\d{1,2}\.\d{2}\b|\d[\d,]*(?:\.\d+)?|[\p{L}\p{M}]+/giu;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(normalizedDigits)) !== null) {
     const raw = match[0];
@@ -367,9 +396,10 @@ export function extractNumbers(text: string): ExtractedNumber[] {
     }
 
     // Case 2: Standalone multiplier like "sau" (100) or "hazaar" (1000)
+    // Skip if immediately preceded by a time/date token (e.g. "3:45 sau" from ASR)
     if (
       t.norm in MULTIPLIER_TOKENS &&
-      (i === 0 || tokens[i - 1].isTimeOrDate || getUnitValue(tokens[i - 1].norm) === null)
+      (i === 0 || (!tokens[i - 1].isTimeOrDate && getUnitValue(tokens[i - 1].norm) === null))
     ) {
       const mult = MULTIPLIER_TOKENS[t.norm];
       let total = mult;

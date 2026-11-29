@@ -10,14 +10,16 @@ A mobile-first, voice-first **udhaar (credit) ledger** web prototype built for I
   - Large green mic button: tap to start, tap to stop, or auto-stops after 2 seconds of silence.
   - Web Audio RMS monitoring detects heavy background noise (`"शोर ज़्यादा है, फ़ोन पास लाएँ।"`).
   - Includes a **"Type instead / लिखकर भेजें"** bar so the demo works without a microphone.
-  - Replies appear as text and are spoken aloud in Hindi (`hi-IN` SpeechSynthesis).
-- **6 Supported Intents**:
+  - Replies appear as text and are spoken aloud in Hindi (`hi-IN` SpeechSynthesis) when voice reply (`आवाज़ ON/OFF`) is enabled.
+- **Supported Commands**:
   1. **Record entry**: `"Sharma ji ne dedh sau ka saaman liya, 50 diye."` -> asks confirmation before saving with a timestamp.
-  2. **Ask balance**: `"Sharma ji ka kitna baaki hai?"` -> shown as **text only** with a **"सुनें / Sunein"** button (never auto-spoken, for counter privacy).
-  3. **Overdue list**: `"Kaun kaun 30 din se zyada baaki hai?"` -> lists customers, balance, and days pending.
-  4. **History**: `"Sharma ji ki pichhli 5 entries."` -> dates and amounts, newest first.
-  5. **Payment received**: `"Sharma ji ne 300 wapas diye."` -> updates balance after confirmation.
-  6. **Undo**: `"Galat tha, cancel karo"` (when nothing is pending) asks before removing the last saved entry; while an entry awaits confirmation, `"galat"`, `"cancel"`, `"nahi"`, or `"rehne do"` rejects the pending entry.
+  2. **Ask balance**: `"Sharma ji ka kitna baaki hai?"` -> replies in Devanagari + Roman, speaks it if speech synthesis is on, includes a **"सुनें / Sunein"** replay button, and reports unknown names without guessing.
+  3. **Dues list**: `"kaun kaun ka baaki hai"` or `"sabka hisaab"` -> lists all customers with balance above 0, highest first, with a total at the end.
+  4. **Overdue list**: `"Kaun kaun 30 din se zyada baaki hai?"` -> lists customers overdue beyond N days.
+  5. **History**: `"Sharma ji ke pichhle 5 entries"` -> dates, type (`saaman` or `payment`), and amounts, newest first.
+  6. **Payment received**: `"Sharma ji ne 300 wapas diye."` -> updates balance after confirmation.
+  7. **Credit limit**: `"Sharma ji ki limit 1000 rakho"` -> saves a per-customer limit; new entries exceeding the limit warn in the confirmation (`"Limit 1000 hai, ye 1200 ho jayega"`) while still letting the shopkeeper confirm.
+  8. **Undo**: `"Galat tha, cancel karo"` (when nothing is pending) asks before removing the last saved entry; while an entry awaits confirmation, `"galat"`, `"cancel"`, `"nahi"`, or `"rehne do"` rejects the pending entry.
 - **Indian Number Words & ASR Resilience**:
   - Normalizes `paune/pone/पौने/पोने`, `sawa/सवा`, `dedh/डेढ़`, `dhai/ढाई`, `saade/साढ़े`, Devanagari digits, English numbers (`fifty rupees`), and `do hazaar`.
   - Never splits time-like (`3:45`) or date-like (`12/05`) patterns into two numbers; if no amount can be parsed, asks `"Kitne rupaye? 275 ya 345?"` with quick buttons and an inline number pad.
@@ -27,8 +29,10 @@ A mobile-first, voice-first **udhaar (credit) ledger** web prototype built for I
   - Amounts `>= 5000` require a second `"Pakka <amount>?"` confirmation.
   - Low confidence (`< 0.6`) or missing customer prompts `"Awaaz saaf nahi aayi, dobara bolein."` and opens a simple name picker + number pad after 2 consecutive failures.
   - Supports compound two-part requests and shows 3 clickable example chips for unrecognized input.
-- **Read-Only Ledger (`खाता / Ledger`)**:
-  - Seeded with 5 demo customers (`Sharma ji`, `Verma ji`, `Ramesh ji`, `Sunita Devi`, `Pandey ji`) and persisted in `localStorage`.
+- **Ledger (`खाता / Ledger`)**:
+  - Seeded with 5 realistic demo customers (`Sharma ji`, `Verma ji`, `Ramesh ji`, `Sunita Devi`, `Pandey ji`) and persisted in `localStorage` (including per-customer credit limits).
+  - **"याद दिलाएँ / Yaad dilayein • Remind"** button on each customer with a balance opens `https://wa.me/?text=...` with a polite Hindi reminder using `"Dukaan"` as the shop name placeholder.
+  - **"सैंपल डेटा / Sample data"** button reloads the 5 demo customers and entries; **"डेटा साफ़ करें / Clear data"** clears all data after confirmation.
 
 ---
 
@@ -61,5 +65,6 @@ Optional LLM mode: copy `.env.example` to `.env` and set `VITE_GEMINI_API_KEY` i
 
 - **Browser Speech Recognition (`hi-IN`)**: Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`) is supported primarily in Chrome / Chromium / Android Edge over `localhost` or HTTPS. Desktop Safari/Firefox users can use the **"Type instead / लिखकर भेजें"** input box and example chips.
 - **Hindi Speech Synthesis**: Voice quality depends on the Hindi (`hi-IN`) TTS voice installed on the device/OS.
-- **Persistence**: Ledger data is stored locally in browser `localStorage` (no backend sync across devices).
+- **Persistence**: Ledger data and credit limits are stored locally in browser `localStorage` (no backend sync across devices).
+- **WhatsApp Reminder Shop Name**: Reminder messages use `"Dukaan"` as a fixed placeholder shop name.
 - **Zero-Key Default NLU**: Without `VITE_GEMINI_API_KEY`, utterance parsing uses the local rule-based Hinglish/Devanagari NLU engine.

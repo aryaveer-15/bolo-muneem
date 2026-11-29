@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BookOpen, MessageSquare } from 'lucide-react';
+import { BookOpen, MessageSquare, Volume2, VolumeX } from 'lucide-react';
 import { ChatActionButton, ChatMessage, Customer, NluResult } from './types';
-import { loadLedger, saveLedger } from './services/ledgerStore';
+import { createSeedData, loadLedger, saveLedger } from './services/ledgerStore';
 import { parseUtteranceWithLLM } from './services/nluService';
 import {
   EngineState,
@@ -9,7 +9,11 @@ import {
   handleAction,
   processNluResult,
 } from './services/chatEngine';
-import { speakHindi, stopSpeaking } from './services/speechService';
+import {
+  isSpeechSynthesisSupported,
+  speakHindi,
+  stopSpeaking,
+} from './services/speechService';
 import { useVoiceInput, VoiceResultPayload } from './hooks/useVoiceInput';
 import { ChatView } from './components/ChatView';
 import { LedgerView } from './components/LedgerView';
@@ -41,16 +45,19 @@ export const App: React.FC = () => {
   });
   const [messages, setMessages] = useState<ChatMessage[]>(createInitialMessages);
   const [noiseWarning, setNoiseWarning] = useState(false);
+  const [speechOn, setSpeechOn] = useState<boolean>(() => isSpeechSynthesisSupported());
   const [fallbackConfig, setFallbackConfig] = useState<{
     open: boolean;
     customerId?: string;
-    mode?: 'credit' | 'payment';
+    mode?: 'credit' | 'payment' | 'limit';
     bannerHi?: string;
     bannerRoman?: string;
   }>({ open: false });
 
   const stateRef = useRef(engineState);
   stateRef.current = engineState;
+  const speechOnRef = useRef(speechOn);
+  speechOnRef.current = speechOn;
 
   useEffect(() => {
     saveLedger(engineState.customers, engineState.entries);
@@ -95,8 +102,14 @@ export const App: React.FC = () => {
           bannerRoman: output.fallbackBannerRoman,
         });
       }
-      if (output.autoSpeakText) {
-        speakHindi(output.autoSpeakText);
+      if (speechOnRef.current) {
+        const balanceSpeak = output.botMessages.find(
+          (m) => m.isPrivateBalance && m.speakText,
+        )?.speakText;
+        const textToSpeak = output.autoSpeakText ?? balanceSpeak ?? null;
+        if (textToSpeak) {
+          speakHindi(textToSpeak);
+        }
       }
     },
     [],
@@ -206,18 +219,25 @@ export const App: React.FC = () => {
       amount,
     }: {
       customer: Customer;
-      mode: 'credit' | 'payment';
+      mode: 'credit' | 'payment' | 'limit';
       amount: number;
     }) => {
       setFallbackConfig({ open: false });
       const summary =
         mode === 'credit'
           ? `${customer.name} ने ${amount} का सामान लिया`
-          : `${customer.name} ने ${amount} रुपये दिए`;
+          : mode === 'limit'
+            ? `${customer.name} की लिमिट ${amount} रखो`
+            : `${customer.name} ने ${amount} रुपये दिए`;
       appendUserBubble(summary, false);
 
       const syntheticNlu: NluResult = {
-        intent: mode === 'credit' ? 'record_entry' : 'payment_received',
+        intent:
+          mode === 'credit'
+            ? 'record_entry'
+            : mode === 'limit'
+              ? 'set_limit'
+              : 'payment_received',
         customer: customer.name,
         amount,
         paid: mode === 'payment' ? amount : 0,
@@ -229,6 +249,27 @@ export const App: React.FC = () => {
     [appendUserBubble, applyEngineOutput],
   );
 
+  const handleLoadSampleData = useCallback(() => {
+    const seed = createSeedData();
+    saveLedger(seed.customers, seed.entries);
+    setEngineState({
+      customers: seed.customers,
+      entries: seed.entries,
+      pending: null,
+      failureCount: 0,
+    });
+  }, []);
+
+  const handleClearData = useCallback(() => {
+    saveLedger([], []);
+    setEngineState({
+      customers: [],
+      entries: [],
+      pending: null,
+      failureCount: 0,
+    });
+  }, []);
+
   return (
     <div className="app-shell">
       <header className="app-header">
@@ -239,6 +280,18 @@ export const App: React.FC = () => {
           <div className="header-title-hi">बोलो मुनीम • Bolo Muneem</div>
           <div className="header-subtitle">आवाज़ से उधार खाता • Awaaz se Udhaar Khata</div>
         </div>
+        <button
+          type="button"
+          className="tts-toggle-btn"
+          onClick={() => {
+            if (speechOn) stopSpeaking();
+            setSpeechOn((prev) => !prev);
+          }}
+          aria-label={speechOn ? 'आवाज़ बंद करें / Mute voice' : 'आवाज़ चालू करें / Unmute voice'}
+        >
+          {speechOn ? <Volume2 size={16} /> : <VolumeX size={16} />}
+          <span>{speechOn ? 'आवाज़ ON' : 'आवाज़ OFF'}</span>
+        </button>
       </header>
 
       <nav className="tab-bar" aria-label="मुख्य टैब">
@@ -287,7 +340,12 @@ export const App: React.FC = () => {
           onDismissNoise={() => setNoiseWarning(false)}
         />
       ) : (
-        <LedgerView customers={engineState.customers} entries={engineState.entries} />
+        <LedgerView
+          customers={engineState.customers}
+          entries={engineState.entries}
+          onLoadSampleData={handleLoadSampleData}
+          onClearData={handleClearData}
+        />
       )}
 
       {fallbackConfig.open && (

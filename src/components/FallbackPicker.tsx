@@ -5,12 +5,12 @@ import { Customer } from '../types';
 interface FallbackPickerProps {
   customers: Customer[];
   initialCustomerId?: string;
-  initialMode?: 'credit' | 'payment';
+  initialMode?: 'credit' | 'payment' | 'limit';
   bannerHi?: string;
   bannerRoman?: string;
   onSubmit: (params: {
     customer: Customer;
-    mode: 'credit' | 'payment';
+    mode: 'credit' | 'payment' | 'limit';
     amount: number;
   }) => void;
   onClose: () => void;
@@ -28,7 +28,7 @@ export const FallbackPicker: React.FC<FallbackPickerProps> = ({
   const [selectedId, setSelectedId] = useState<string>(
     initialCustomerId ?? customers[0]?.id ?? '',
   );
-  const [mode, setMode] = useState<'credit' | 'payment'>(initialMode);
+  const [mode, setMode] = useState<'credit' | 'payment' | 'limit'>(initialMode);
   const [digits, setDigits] = useState<string>('');
 
   const selectedCustomer = customers.find((c) => c.id === selectedId) ?? customers[0];
@@ -125,7 +125,7 @@ export const FallbackPicker: React.FC<FallbackPickerProps> = ({
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
           <button
             type="button"
             className={`action-btn ${mode === 'credit' ? 'choice' : ''}`}
@@ -133,11 +133,12 @@ export const FallbackPicker: React.FC<FallbackPickerProps> = ({
               border: mode === 'credit' ? '2px solid var(--wa-teal)' : '1.5px solid #cbd5e1',
               background: mode === 'credit' ? '#e7f8ef' : '#f8fafc',
               color: 'var(--wa-text)',
+              padding: '8px 6px',
             }}
             onClick={() => setMode('credit')}
           >
-            <span className="action-hi">सामान उधार</span>
-            <span className="action-roman">Saaman Udhaar</span>
+            <span className="action-hi" style={{ fontSize: 14 }}>सामान उधार</span>
+            <span className="action-roman">Udhaar</span>
           </button>
           <button
             type="button"
@@ -146,11 +147,26 @@ export const FallbackPicker: React.FC<FallbackPickerProps> = ({
               border: mode === 'payment' ? '2px solid var(--wa-teal)' : '1.5px solid #cbd5e1',
               background: mode === 'payment' ? '#e7f8ef' : '#f8fafc',
               color: 'var(--wa-text)',
+              padding: '8px 6px',
             }}
             onClick={() => setMode('payment')}
           >
-            <span className="action-hi">पैसे जमा</span>
-            <span className="action-roman">Paise Jama / Paid</span>
+            <span className="action-hi" style={{ fontSize: 14 }}>पैसे जमा</span>
+            <span className="action-roman">Paid</span>
+          </button>
+          <button
+            type="button"
+            className={`action-btn ${mode === 'limit' ? 'choice' : ''}`}
+            style={{
+              border: mode === 'limit' ? '2px solid var(--wa-teal)' : '1.5px solid #cbd5e1',
+              background: mode === 'limit' ? '#e7f8ef' : '#f8fafc',
+              color: 'var(--wa-text)',
+              padding: '8px 6px',
+            }}
+            onClick={() => setMode('limit')}
+          >
+            <span className="action-hi" style={{ fontSize: 14 }}>लिमिट</span>
+            <span className="action-roman">Limit</span>
           </button>
         </div>
 
