@@ -1,4 +1,4 @@
-# बोलो मुनीम (Bolo Muneem)
+  # बोलो मुनीम (Bolo Muneem)
 
 A mobile-first, voice-first **udhaar (credit) ledger** web prototype built for Indian kirana shopkeepers. Simulates a familiar WhatsApp-style chat with Hindi (Devanagari) primary UI and small Roman transliteration beneath, large touch targets, and a Ledger (खाता) tab to view each customer's history and fix or delete any entry.
 
@@ -47,7 +47,7 @@ npm run dev
   8. **Undo**: `"Galat tha, cancel karo"` (when nothing is pending) asks before removing the last saved entry; while an entry awaits confirmation, `"galat"`, `"cancel"`, `"nahi"`, or `"rehne do"` rejects the pending entry.
 - **Indian Number Words & ASR Resilience**:
   - Normalizes `paune/pone/पौने/पोने`, `sawa/सवा`, `dedh/डेढ़`, `dhai/ढाई`, `saade/साढ़े`, Devanagari digits, English numbers (`fifty rupees`), and `do hazaar`.
-  - Never splits time-like (`3:45`) or date-like (`12/05`) patterns into two numbers; if no amount can be parsed, asks `"Kitne rupaye? 275 ya 345?"` with quick buttons and an inline number pad.
+  - Never splits time-like (`3:45`) or date-like (`12/05`) patterns into two numbers; if no amount can be parsed, asks `"Kitne rupaye? 275 ya 375?"` with quick buttons and an inline number pad.
 - **Guardrails & Fuzzy Matching**:
   - Fuzzy customer matching (`>= 0.8` auto-match, close matches like `Sharma ji ya Verma ji?` ask with two buttons, and unrecognized names like `Mama ji` or `Gupta ji` prompt `"Naya naam: ... Jodein?"`).
   - Sanity check: an amount under ₹10 is treated as a likely mistake and asks again with the number pad. Paying more than the goods value is allowed (it reduces older dues; any excess is shown as an advance).
