@@ -13,6 +13,17 @@ import {
   buildCustomerStatementMessage,
   buildWhatsAppStatementUrl,
 } from '../src/utils/statementShare.ts';
+import {
+  applyRestoredBackup,
+  BACKUP_FORMAT,
+  BACKUP_VERSION,
+  buildLedgerCsv,
+  createBackupPayload,
+  getBackupFilename,
+  MAX_BACKUP_FILE_BYTES,
+  shouldShowBackupReminder,
+  validateAndParseBackup,
+} from '../src/utils/backupRestore.ts';
 
 function freshState(): EngineState {
   const seed = createSeedData();
@@ -1170,4 +1181,223 @@ test('Statement message builder formats balance, newest 5 entries, notes, advanc
   // No entries: only balance line + धन्यवाद (no "पिछली 5 एंट्री:")
   const emptyMsg = buildCustomerStatementMessage({ ...sharma, balance: 0 }, []);
   assert.equal(emptyMsg, 'नमस्ते शर्मा जी, आपका हिसाब:\nकुल बाकी: ₹0\nधन्यवाद');
+});
+
+
+test('Backup & restore round-trip preserves customers, entries, creditLimit, recalculates balances, and supports empty backup', () => {
+  const store = new Map<string, string>();
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    },
+  };
+
+  try {
+    const fixedNow = new Date('2026-04-10T09:30:00.000Z');
+    assert.equal(getBackupFilename(fixedNow), 'bolo-muneem-backup-2026-04-10.json');
+
+    let { customers, entries } = loadLedger();
+    customers = setCustomerLimit(customers, 'cust-sharma', 1500);
+    saveLedger(customers, entries);
+
+    const payload = createBackupPayload(customers, entries, fixedNow);
+    assert.equal(payload.format, BACKUP_FORMAT);
+    assert.equal(payload.version, BACKUP_VERSION);
+    assert.equal(payload.exportedAt, '2026-04-10T09:30:00.000Z');
+
+    // Simulate stale/tampered balance field in JSON to confirm recalculation on restore
+    const jsonText = JSON.stringify({
+      ...payload,
+      customers: payload.customers.map((c) =>
+        c.id === 'cust-sharma' ? { ...c, balance: 999999 } : c,
+      ),
+    });
+
+    const parsed = validateAndParseBackup(jsonText);
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+
+    assert.equal(parsed.preview.customerCount, customers.length);
+    assert.equal(parsed.preview.entryCount, entries.length);
+    assert.equal(parsed.preview.exportedAt, '2026-04-10T09:30:00.000Z');
+
+    // Wipe storage first, then apply restore
+    saveLedger([], []);
+    assert.equal(loadLedger().customers.length, 0);
+
+    applyRestoredBackup(parsed.customers, parsed.entries);
+    const reloaded = loadLedger();
+    assert.equal(reloaded.customers.length, customers.length);
+    assert.equal(reloaded.entries.length, entries.length);
+
+    const restoredSharma = reloaded.customers.find((c) => c.id === 'cust-sharma')!;
+    assert.equal(restoredSharma.creditLimit, 1500);
+    assert.equal(restoredSharma.balance, 800);
+
+    // Empty backup round-trip succeeds validation and restores empty arrays cleanly
+    const emptyPayload = createBackupPayload([], [], fixedNow);
+    const parsedEmpty = validateAndParseBackup(JSON.stringify(emptyPayload));
+    assert.equal(parsedEmpty.ok, true);
+    if (!parsedEmpty.ok) return;
+    assert.equal(parsedEmpty.preview.customerCount, 0);
+    assert.equal(parsedEmpty.preview.entryCount, 0);
+    applyRestoredBackup(parsedEmpty.customers, parsedEmpty.entries);
+    const reloadedEmpty = loadLedger();
+    assert.equal(reloadedEmpty.customers.length, 0);
+    assert.equal(reloadedEmpty.entries.length, 0);
+  } finally {
+    (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
+test('Backup validation rejects invalid JSON, bad format/version, invalid fields/amounts, and >5MB files without altering storage', () => {
+  const store = new Map<string, string>();
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    },
+  };
+
+  try {
+    const seed = createSeedData();
+    saveLedger(seed.customers, seed.entries);
+    const beforeSnapshot = new Map(store);
+
+    const validPayload = createBackupPayload(seed.customers, seed.entries);
+
+    const invalidCases: Array<{ raw: string; size?: number }> = [
+      { raw: '{broken json' },
+      { raw: '[]' },
+      { raw: JSON.stringify({ ...validPayload, format: 'wrong-format' }) },
+      { raw: JSON.stringify({ ...validPayload, version: 99 }) },
+      { raw: JSON.stringify({ ...validPayload, exportedAt: 'not-a-date' }) },
+      {
+        raw: JSON.stringify({
+          ...validPayload,
+          customers: [{ ...seed.customers[0], nameHi: '' }],
+        }),
+      },
+      {
+        raw: JSON.stringify({
+          ...validPayload,
+          customers: [{ ...seed.customers[0], creditLimit: -100 }],
+        }),
+      },
+      {
+        raw: JSON.stringify({
+          ...validPayload,
+          entries: [{ ...seed.entries[0], goodsAmount: 0, paidAmount: 0, netChange: 0 }],
+        }),
+      },
+      {
+        raw: JSON.stringify({
+          ...validPayload,
+          entries: [{ ...seed.entries[0], goodsAmount: 100001 }],
+        }),
+      },
+      {
+        raw: JSON.stringify({
+          ...validPayload,
+          entries: [{ ...seed.entries[0], customerId: 'nonexistent-customer' }],
+        }),
+      },
+      {
+        raw: JSON.stringify(validPayload),
+        size: MAX_BACKUP_FILE_BYTES + 1,
+      },
+    ];
+
+    for (const testCase of invalidCases) {
+      const res = validateAndParseBackup(testCase.raw, testCase.size);
+      assert.equal(res.ok, false);
+      if (!res.ok) {
+        assert.ok(res.errorHi.length > 0);
+        assert.ok(res.errorRoman.length > 0);
+      }
+    }
+
+    assert.deepEqual([...store.entries()], [...beforeSnapshot.entries()]);
+  } finally {
+    (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
+test('CSV export prepends UTF-8 BOM, handles Hindi text, escapes commas/quotes/newlines, and orders newest first', () => {
+  const customers = [
+    {
+      id: 'c1',
+      name: 'Sharma',
+      nameHi: 'शर्मा जी, "स्पेशल"',
+      balance: 300,
+      lastEntryDate: '2026-04-05T10:00:00.000Z',
+      createdAt: '2026-04-01T10:00:00.000Z',
+    },
+  ];
+  const entries = [
+    {
+      id: 'e-old',
+      customerId: 'c1',
+      customerName: 'Sharma',
+      type: 'credit' as const,
+      goodsAmount: 100,
+      paidAmount: 0,
+      netChange: 100,
+      timestamp: '2026-04-02T09:00:00.000Z',
+    },
+    {
+      id: 'e-new',
+      customerId: 'c1',
+      customerName: 'Sharma',
+      type: 'mixed' as const,
+      goodsAmount: 300,
+      paidAmount: 100,
+      netChange: 200,
+      timestamp: '2026-04-05T10:00:00.000Z',
+      note: 'आटा, दाल\n"5 किलो"',
+    },
+  ];
+
+  const csv = buildLedgerCsv(customers, entries);
+  assert.ok(csv.startsWith('\uFEFFcustomer,date,goods,paid,net,note\r\n'));
+
+  const expectedRow1 =
+    '"शर्मा जी, ""स्पेशल""",2026-04-05T10:00:00.000Z,300,100,200,"आटा, दाल\n""5 किलो"""';
+  const expectedRow2 =
+    '"शर्मा जी, ""स्पेशल""",2026-04-02T09:00:00.000Z,100,0,100,';
+
+  assert.ok(csv.includes(expectedRow1));
+  assert.ok(csv.includes(expectedRow2));
+  assert.ok(csv.indexOf(expectedRow1) < csv.indexOf(expectedRow2));
+});
+
+test('Backup reminder banner triggers only when entries exist and last backup is missing or older than 7 days', () => {
+  const now = new Date('2026-04-10T12:00:00.000Z');
+  const sampleEntry = createSeedData().entries[0];
+
+  assert.equal(shouldShowBackupReminder([], null, now), false);
+  assert.equal(shouldShowBackupReminder([sampleEntry], null, now), true);
+  assert.equal(
+    shouldShowBackupReminder([sampleEntry], new Date(now.getTime() - 6 * 86400_000).toISOString(), now),
+    false,
+  );
+  assert.equal(
+    shouldShowBackupReminder([sampleEntry], new Date(now.getTime() - 7 * 86400_000).toISOString(), now),
+    false,
+  );
+  assert.equal(
+    shouldShowBackupReminder(
+      [sampleEntry],
+      new Date(now.getTime() - (7 * 86400_000 + 60_000)).toISOString(),
+      now,
+    ),
+    true,
+  );
 });

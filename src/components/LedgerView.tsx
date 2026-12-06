@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { BackupReminderBanner, BackupToolsSection } from './BackupTools';
 import {
   ArrowLeft,
   Check,
@@ -36,6 +37,7 @@ interface LedgerViewProps {
     paidAmount: number,
   ) => { ok: boolean; errorHi?: string; errorRoman?: string };
   onDeleteEntry: (entryId: string) => void;
+  onRestoreData: (customers: Customer[], entries: LedgerEntry[]) => void;
 }
 
 type SheetStep = 'overview' | 'edit' | 'delete_confirm';
@@ -47,6 +49,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   onClearData,
   onEditEntry,
   onDeleteEntry,
+  onRestoreData,
 }) => {
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -621,6 +624,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 
   return (
     <div className="ledger-body">
+      <BackupReminderBanner customers={customers} entries={entries} />
       <div className="ledger-summary">
         <div>
           <div style={{ fontSize: 13, opacity: 0.9 }}>कुल उधार बाकी • Total Udhaar</div>
@@ -636,6 +640,12 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           <div style={{ fontSize: 11, opacity: 0.85 }}>{overdueCount} overdue</div>
         </div>
       </div>
+
+      <BackupToolsSection
+        customers={customers}
+        entries={entries}
+        onRestoreData={onRestoreData}
+      />
 
       <div className="ledger-tools-row">
         <button

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BookOpen, MessageSquare, Volume2, VolumeX } from 'lucide-react';
-import { ChatActionButton, ChatMessage, Customer, NluResult } from './types';
+import { ChatActionButton, ChatMessage, Customer, LedgerEntry, NluResult } from './types';
 import {
   createSeedData,
   deleteLedgerEntry,
@@ -23,6 +23,7 @@ import {
 import { useVoiceInput, VoiceResultPayload } from './hooks/useVoiceInput';
 import { ChatView } from './components/ChatView';
 import { LedgerView } from './components/LedgerView';
+import { applyRestoredBackup } from './utils/backupRestore';
 import { FallbackPicker } from './components/FallbackPicker';
 
 function createInitialMessages(): ChatMessage[] {
@@ -283,6 +284,19 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const handleRestoreData = useCallback(
+    (restoredCustomers: Customer[], restoredEntries: LedgerEntry[]) => {
+      const applied = applyRestoredBackup(restoredCustomers, restoredEntries);
+      setEngineState({
+        customers: applied.customers,
+        entries: applied.entries,
+        pending: null,
+        failureCount: 0,
+      });
+    },
+    [],
+  );
+
   const handleClearData = useCallback(() => {
     saveLedger([], []);
     setEngineState({
@@ -401,6 +415,7 @@ export const App: React.FC = () => {
           onClearData={handleClearData}
           onEditEntry={handleEditEntry}
           onDeleteEntry={handleDeleteEntry}
+          onRestoreData={handleRestoreData}
         />
       )}
 

@@ -949,3 +949,104 @@ body,
 .statement-btn:active {
   transform: scale(0.97);
 }
+
+
+.ledger-tool-btn.backup {
+  border-color: #7dd3fc;
+  color: #075985;
+  background-color: #f0f9ff;
+}
+
+.ledger-tool-btn.restore {
+  border-color: #93c5fd;
+  color: #1e40af;
+  background-color: #eff6ff;
+}
+
+.ledger-tool-btn.csv {
+  border-color: #86efac;
+  color: #166534;
+  background-color: #f0fdf4;
+  grid-column: 1 / -1;
+}
+
+.backup-reminder-banner {
+  background-color: #fffbeb;
+  border: 1.5px solid #f59e0b;
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.backup-reminder-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #92400e;
+}
+
+.backup-reminder-text strong {
+  font-size: 14.5px;
+  line-height: 1.35;
+}
+
+.backup-reminder-text span {
+  font-size: 12.5px;
+  color: #b45309;
+}
+
+.backup-reminder-btn {
+  min-height: 48px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1.5px solid #d97706;
+  background-color: #fef3c7;
+  color: #92400e;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  font-family: inherit;
+  font-weight: 700;
+}
+
+.backup-reminder-btn:active {
+  background-color: #fde68a;
+}
+
+.backup-error-box {
+  background-color: #fff5f5;
+  border: 1.5px solid #fca5a5;
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: #991b1b;
+}
+
+.backup-preview-box {
+  background-color: #eff6ff;
+  border: 1.5px solid #93c5fd;
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: #1e3a8a;
+}
+
+.backup-preview-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background-color: #ffffff;
+  border: 1px solid #bfdbfe;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13.5px;
+  color: #1e293b;
+}
