@@ -34,6 +34,10 @@ import {
   loadShopDetails,
   saveShopDetails,
 } from '../src/utils/shopDetails.ts';
+import {
+  buildCustomerWhatsAppMessage,
+  buildCustomerWhatsAppUrl,
+} from '../src/utils/whatsappShare.ts';
 
 function freshState(): EngineState {
   const seed = createSeedData();
@@ -1503,7 +1507,7 @@ test('WhatsApp reminder & statement include pay link only when UPI ID is valid a
     shopName: 'Gupta Kirana',
     upiId: 'gupta@upi',
   });
-  assert.ok(stmtWithUpi.includes(`भुगतान के लिए: ${expectedLink}\nधन्यवाद`));
+  assert.ok(stmtWithUpi.endsWith(`धन्यवाद\nभुगतान के लिए: ${expectedLink}`));
   const stmtUrlWithUpi = buildWhatsAppStatementUrl(sharma, entries, {
     shopName: 'Gupta Kirana',
     upiId: 'gupta@upi',
@@ -1614,6 +1618,117 @@ test('Shop details persistence and backup/restore with and without optional shop
     // Clear removes shop details
     clearShopDetails();
     assert.deepEqual(loadShopDetails(), { shopName: '', upiId: '' });
+  } finally {
+    (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
+
+test('Shared button helper buildCustomerWhatsAppUrl reads fresh shop details without reload across all 8 statement/reminder cases', () => {
+  const store = new Map<string, string>();
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    },
+  };
+
+  try {
+    const { customers, entries } = freshState();
+    const sharma = customers.find((c) => c.id === 'cust-sharma')!; // balance 800
+    const zeroCust = { ...sharma, balance: 0 };
+    const advCust = { ...sharma, balance: -250 };
+
+    const decode = (url: string) =>
+      decodeURIComponent(url.replace('https://wa.me/?text=', ''));
+
+    // Before saving Shop details: both statement and reminder have NO link and match legacy output
+    const baseStmtNoUpi = buildCustomerStatementMessage(sharma, entries, {
+      shopName: '',
+      upiId: '',
+    });
+    assert.equal(
+      decode(buildCustomerWhatsAppUrl('statement', sharma, entries)),
+      baseStmtNoUpi,
+    );
+    assert.equal(
+      decode(buildCustomerWhatsAppUrl('reminder', sharma, entries)),
+      'Namaste, aapka Dukaan mein 800 rupaye baaki hai. Jab suvidha ho, de dijiye. Dhanyavaad.',
+    );
+
+    // Save Shop details in the same session (no reload) -> button path picks up shop name & UPI ID immediately
+    const saveRes = saveShopDetails({
+      shopName: 'Gupta Kirana',
+      upiId: 'gupta@upi',
+    });
+    assert.equal(saveRes.ok, true);
+
+    const expectedLink = buildPayPageUrl({
+      upiId: 'gupta@upi',
+      shopName: 'Gupta Kirana',
+      amount: 800,
+    })!;
+
+    // Statement: balance > 0 ends with pay link
+    const stmtWithUpiMsg = decode(buildCustomerWhatsAppUrl('statement', sharma, entries));
+    assert.ok(stmtWithUpiMsg.endsWith(`\nभुगतान के लिए: ${expectedLink}`));
+    assert.equal(stmtWithUpiMsg, buildCustomerWhatsAppMessage('statement', sharma, entries));
+
+    // Statement: balance 0 -> no link, identical to message without UPI
+    const stmtZeroMsg = decode(buildCustomerWhatsAppUrl('statement', zeroCust, entries));
+    assert.ok(!stmtZeroMsg.includes('भुगतान के लिए:'));
+    assert.equal(
+      stmtZeroMsg,
+      buildCustomerStatementMessage(zeroCust, entries, { shopName: '', upiId: '' }),
+    );
+
+    // Statement: advance (< 0) -> no link, identical to message without UPI
+    const stmtAdvMsg = decode(buildCustomerWhatsAppUrl('statement', advCust, entries));
+    assert.ok(!stmtAdvMsg.includes('भुगतान के लिए:'));
+    assert.equal(
+      stmtAdvMsg,
+      buildCustomerStatementMessage(advCust, entries, { shopName: '', upiId: '' }),
+    );
+
+    // Reminder: balance > 0 ends with pay link and uses saved shop name
+    const remWithUpiMsg = decode(buildCustomerWhatsAppUrl('reminder', sharma, entries));
+    assert.equal(
+      remWithUpiMsg,
+      `Namaste, aapka Gupta Kirana mein 800 rupaye baaki hai. Jab suvidha ho, de dijiye. Dhanyavaad.\nभुगतान के लिए: ${expectedLink}`,
+    );
+
+    // Reminder: balance 0 -> no link
+    const remZeroMsg = decode(buildCustomerWhatsAppUrl('reminder', zeroCust, entries));
+    assert.ok(!remZeroMsg.includes('भुगतान के लिए:'));
+    assert.equal(
+      remZeroMsg,
+      'Namaste, aapka Gupta Kirana mein 0 rupaye baaki hai. Jab suvidha ho, de dijiye. Dhanyavaad.',
+    );
+
+    // Reminder: advance (< 0) -> no link
+    const remAdvMsg = decode(buildCustomerWhatsAppUrl('reminder', advCust, entries));
+    assert.ok(!remAdvMsg.includes('भुगतान के लिए:'));
+    assert.equal(
+      remAdvMsg,
+      'Namaste, aapka Gupta Kirana mein -250 rupaye baaki hai. Jab suvidha ho, de dijiye. Dhanyavaad.',
+    );
+
+    // Clear Shop details -> button path reverts immediately without reload
+    clearShopDetails();
+    assert.equal(
+      decode(buildCustomerWhatsAppUrl('statement', sharma, entries)),
+      baseStmtNoUpi,
+    );
+    assert.equal(
+      decode(buildCustomerWhatsAppUrl('reminder', sharma, entries)),
+      'Namaste, aapka Dukaan mein 800 rupaye baaki hai. Jab suvidha ho, de dijiye. Dhanyavaad.',
+    );
   } finally {
     (globalThis as { window?: unknown }).window = prevWindow;
   }

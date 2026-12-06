@@ -1,5 +1,5 @@
 import { Customer, LedgerEntry, OverdueItem } from '../types';
-import { buildPayPageUrl, isValidUpiId, normalizeShopName } from '../utils/upiLink';
+import { buildCustomerWhatsAppUrl } from '../utils/whatsappShare';
 
 const CUSTOMERS_KEY = 'bolo_muneem_customers_v1';
 const ENTRIES_KEY = 'bolo_muneem_entries_v1';
@@ -448,24 +448,16 @@ export function getDuesList(
 
 export function buildWhatsAppReminderUrl(
   customer: Customer,
-  shopName = 'Dukaan',
+  shopName?: string,
   upiId?: string,
 ): string {
-  const cleanShop = normalizeShopName(shopName);
-  const amount = Math.round(customer.balance);
-  const baseMessage = `Namaste, aapka ${cleanShop} mein ${amount} rupaye baaki hai. Jab suvidha ho, de dijiye. Dhanyavaad.`;
-  let message = baseMessage;
-  if (upiId && isValidUpiId(upiId) && amount > 0) {
-    const payUrl = buildPayPageUrl({
-      upiId,
-      shopName: cleanShop,
-      amount,
-    });
-    if (payUrl) {
-      message = `${baseMessage}\nभुगतान के लिए: ${payUrl}`;
-    }
+  if (shopName === undefined && upiId === undefined) {
+    return buildCustomerWhatsAppUrl('reminder', customer);
   }
-  return `https://wa.me/?text=${encodeURIComponent(message)}`;
+  return buildCustomerWhatsAppUrl('reminder', customer, [], {
+    shopName: shopName ?? '',
+    upiId: upiId ?? '',
+  });
 }
 
 export const MAX_ENTRY_AMOUNT = 100000;

@@ -15,14 +15,13 @@ import {
 } from 'lucide-react';
 import { Customer, LedgerEntry, ShopDetails } from '../types';
 import {
-  buildWhatsAppReminderUrl,
   getCustomerHistory,
   getOverdueDaysForCustomer,
   validateEntryAmounts,
 } from '../services/ledgerStore';
 import { formatEntryDate } from '../utils/dateFormat';
-import { loadShopDetails, subscribeShopDetails } from '../utils/shopDetails';
-import { buildWhatsAppStatementUrl } from '../utils/statementShare';
+import { subscribeShopDetails } from '../utils/shopDetails';
+import { buildCustomerWhatsAppUrl, WhatsAppShareKind } from '../utils/whatsappShare';
 
 function formatRupees(n: number): string {
   return Math.round(n).toLocaleString('en-IN');
@@ -55,13 +54,21 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 }) => {
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [shopDetails, setShopDetails] = useState<ShopDetails>(() => loadShopDetails());
+  const [, setShopRevision] = useState(0);
 
   useEffect(() => {
-    return subscribeShopDetails(setShopDetails);
+    return subscribeShopDetails(() => {
+      setShopRevision((rev) => rev + 1);
+    });
   }, []);
 
-  const effectiveShopName = shopDetails.shopName || 'Dukaan';
+  const refreshShareHrefOnPress = (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    kind: WhatsAppShareKind,
+    customer: Customer,
+  ) => {
+    e.currentTarget.href = buildCustomerWhatsAppUrl(kind, customer, entries);
+  };
 
   // Entry edit / delete bottom sheet state
   const [activeEntry, setActiveEntry] = useState<LedgerEntry | null>(null);
@@ -223,7 +230,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         <div className="customer-share-actions">
           {selectedCustomer.balance > 0 && (
             <a
-              href={buildWhatsAppReminderUrl(selectedCustomer, effectiveShopName, shopDetails.upiId)}
+              href={buildCustomerWhatsAppUrl('reminder', selectedCustomer, entries)}
+              onClick={(e) => refreshShareHrefOnPress(e, 'reminder', selectedCustomer)}
               target="_blank"
               rel="noopener noreferrer"
               className="remind-btn customer-share-btn"
@@ -236,7 +244,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             </a>
           )}
           <a
-            href={buildWhatsAppStatementUrl(selectedCustomer, entries, shopDetails)}
+            href={buildCustomerWhatsAppUrl('statement', selectedCustomer, entries)}
+            onClick={(e) => refreshShareHrefOnPress(e, 'statement', selectedCustomer)}
             target="_blank"
             rel="noopener noreferrer"
             className="statement-btn customer-share-btn"
@@ -819,7 +828,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               {cust.balance > 0 && (
                 <div className="ledger-card-footer">
                   <a
-                    href={buildWhatsAppReminderUrl(cust, effectiveShopName, shopDetails.upiId)}
+                    href={buildCustomerWhatsAppUrl('reminder', cust, entries)}
+                    onClick={(e) => refreshShareHrefOnPress(e, 'reminder', cust)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="remind-btn"
