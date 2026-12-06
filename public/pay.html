@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="hi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>बोलो मुनीम — UPI भुगतान / UPI Pay</title>
+    <style>
+      :root {
+        --teal: #075e54;
+        --teal-dark: #054c44;
+        --bg: #f0f2f5;
+        --card: #ffffff;
+        --text: #111b21;
+        --subtext: #54656f;
+        --accent: #128c7e;
+        --danger: #b91c1c;
+        --danger-bg: #fef2f2;
+        --danger-border: #fca5a5;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        font-family: 'Noto Sans Devanagari', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI',
+          Roboto, sans-serif;
+        background-color: var(--bg);
+        color: var(--text);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+      }
+
+      .card {
+        width: 100%;
+        max-width: 420px;
+        background-color: var(--card);
+        border-radius: 18px;
+        box-shadow: 0 6px 24px rgba(17, 27, 33, 0.1);
+        overflow: hidden;
+      }
+
+      .header {
+        background-color: var(--teal);
+        color: #ffffff;
+        padding: 18px 20px;
+      }
+
+      .header-title {
+        font-size: 19px;
+        font-weight: 700;
+        margin: 0;
+      }
+
+      .header-sub {
+        font-size: 13px;
+        opacity: 0.9;
+        margin-top: 2px;
+      }
+
+      .body {
+        padding: 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      .shop-box {
+        background-color: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 12px 14px;
+      }
+
+      .label {
+        font-size: 12.5px;
+        color: var(--subtext);
+      }
+
+      .shop-name {
+        font-size: 20px;
+        font-weight: 700;
+        margin-top: 4px;
+        word-break: break-word;
+      }
+
+      .amount-box {
+        text-align: center;
+        padding: 14px;
+        background-color: #ecfdf5;
+        border: 1.5px solid #86efac;
+        border-radius: 14px;
+      }
+
+      .amount-value {
+        font-size: 34px;
+        font-weight: 800;
+        color: #14532d;
+        margin-top: 4px;
+      }
+
+      .pay-btn {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        min-height: 56px;
+        padding: 12px 18px;
+        border-radius: 14px;
+        background-color: var(--accent);
+        color: #ffffff;
+        text-decoration: none;
+        font-weight: 700;
+        text-align: center;
+        box-shadow: 0 3px 10px rgba(18, 140, 126, 0.25);
+      }
+
+      .pay-btn:active {
+        background-color: var(--teal-dark);
+        transform: scale(0.99);
+      }
+
+      .pay-btn-hi {
+        font-size: 18px;
+      }
+
+      .pay-btn-roman {
+        font-size: 13px;
+        font-weight: 500;
+        opacity: 0.95;
+      }
+
+      .note-text {
+        font-size: 13.5px;
+        color: var(--subtext);
+        text-align: center;
+        line-height: 1.45;
+      }
+
+      .upi-fallback {
+        border-top: 1px solid #e2e8f0;
+        padding-top: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .upi-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        background-color: #f8fafc;
+        border: 1px solid #cbd5e1;
+        border-radius: 12px;
+        padding: 10px 12px;
+      }
+
+      .upi-id-text {
+        font-size: 15px;
+        font-weight: 700;
+        word-break: break-all;
+      }
+
+      .copy-btn {
+        min-height: 48px;
+        min-width: 96px;
+        padding: 8px 14px;
+        border-radius: 10px;
+        border: 1.5px solid #0284c7;
+        background-color: #e0f2fe;
+        color: #075985;
+        font-family: inherit;
+        font-size: 13.5px;
+        font-weight: 700;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+
+      .copy-btn:active {
+        background-color: #bae6fd;
+      }
+
+      .error-box {
+        background-color: var(--danger-bg);
+        border: 1.5px solid var(--danger-border);
+        color: var(--danger);
+        border-radius: 12px;
+        padding: 18px 16px;
+        text-align: center;
+        font-weight: 700;
+        font-size: 17px;
+        line-height: 1.5;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="header">
+        <h1 class="header-title">बोलो मुनीम — UPI भुगतान</h1>
+        <div class="header-sub">Bolo Muneem • UPI Payment</div>
+      </div>
+
+      <div id="valid-view" class="body" hidden>
+        <div class="shop-box">
+          <div class="label">दुकान / Shop</div>
+          <div id="shop-name" class="shop-name"></div>
+        </div>
+
+        <div class="amount-box">
+          <div class="label">भुगतान राशि / Amount</div>
+          <div id="amount-display" class="amount-value"></div>
+        </div>
+
+        <a id="pay-link" class="pay-btn" href="#">
+          <span class="pay-btn-hi">UPI से भुगतान करें</span>
+          <span class="pay-btn-roman">Pay with UPI</span>
+        </a>
+
+        <div class="note-text">
+          भुगतान की रकम आप अपने UPI ऐप में बदल सकते हैं।
+        </div>
+
+        <div class="upi-fallback">
+          <div class="label">अगर ऐप न खुले तो UPI ID कॉपी करें / Copy UPI ID:</div>
+          <div class="upi-row">
+            <span id="upi-id-text" class="upi-id-text"></span>
+            <button id="copy-btn" type="button" class="copy-btn">कॉपी / Copy</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="error-view" class="body" hidden>
+        <div id="error-text" class="error-box"></div>
+      </div>
+    </main>
+
+    <script>
+      (function () {
+        var UPI_REGEX = /^[A-Za-z0-9._-]+@[A-Za-z]{2,64}$/;
+        var AMOUNT_REGEX = /^\d+(?:\.\d{1,2})?$/;
+        var MAX_AMOUNT = 200000;
+        var MAX_SHOP_LEN = 40;
+
+        var params = new URLSearchParams(window.location.search);
+        var rawPa = params.get('pa') || '';
+        var rawPn = params.get('pn');
+        var rawAm = (params.get('am') || '').trim();
+
+        var trimmedPn = rawPn === null ? '' : rawPn.trim();
+        var validPa = UPI_REGEX.test(rawPa);
+        var validPn = trimmedPn.length <= MAX_SHOP_LEN;
+        var parsedAm = AMOUNT_REGEX.test(rawAm) ? Number(rawAm) : NaN;
+        var validAm = Number.isFinite(parsedAm) && parsedAm > 0 && parsedAm <= MAX_AMOUNT;
+
+        var validView = document.getElementById('valid-view');
+        var errorView = document.getElementById('error-view');
+        var payLink = document.getElementById('pay-link');
+
+        if (!validPa || !validPn || !validAm) {
+          if (payLink && payLink.parentNode) {
+            payLink.parentNode.removeChild(payLink);
+          }
+          var errText = document.getElementById('error-text');
+          errText.textContent = 'लिंक सही नहीं है / Link is not valid';
+          errorView.hidden = false;
+          return;
+        }
+
+        var shopName = trimmedPn || 'Dukaan';
+        var formattedAmount = parsedAm.toFixed(2);
+        var upiUri =
+          'upi://pay?pa=' +
+          encodeURIComponent(rawPa) +
+          '&pn=' +
+          encodeURIComponent(shopName) +
+          '&am=' +
+          encodeURIComponent(formattedAmount) +
+          '&cu=INR&tn=' +
+          encodeURIComponent('Khata hisaab');
+
+        document.getElementById('shop-name').textContent = shopName;
+        var displayNum = Number.isInteger(parsedAm)
+          ? parsedAm.toLocaleString('en-IN')
+          : parsedAm.toLocaleString('en-IN', {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            });
+        document.getElementById('amount-display').textContent = '₹' + displayNum;
+        document.getElementById('upi-id-text').textContent = rawPa;
+        payLink.setAttribute('href', upiUri);
+
+        var copyBtn = document.getElementById('copy-btn');
+        copyBtn.addEventListener('click', function () {
+          function markCopied() {
+            copyBtn.textContent = 'कॉपी हो गया / Copied';
+            setTimeout(function () {
+              copyBtn.textContent = 'कॉपी / Copy';
+            }, 2000);
+          }
+
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(rawPa).then(markCopied).catch(fallbackCopy);
+          } else {
+            fallbackCopy();
+          }
+
+          function fallbackCopy() {
+            try {
+              var ta = document.createElement('textarea');
+              ta.value = rawPa;
+              ta.setAttribute('readonly', '');
+              ta.style.position = 'fixed';
+              ta.style.opacity = '0';
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              document.body.removeChild(ta);
+              markCopied();
+            } catch (e) {
+              // Ignore copy failure
+            }
+          }
+        });
+
+        validView.hidden = false;
+      })();
+    </script>
+  </body>
+</html>

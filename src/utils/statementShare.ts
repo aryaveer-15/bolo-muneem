@@ -1,5 +1,6 @@
-import { Customer, LedgerEntry } from '../types';
+import { Customer, LedgerEntry, ShopDetails } from '../types';
 import { formatEntryDate } from './dateFormat';
+import { buildPayPageUrl, isValidUpiId, normalizeShopName } from './upiLink';
 
 function formatRupees(n: number): string {
   return Math.round(n).toLocaleString('en-IN');
@@ -8,6 +9,7 @@ function formatRupees(n: number): string {
 export function buildCustomerStatementMessage(
   customer: Customer,
   entries: LedgerEntry[],
+  shop?: Partial<ShopDetails>,
 ): string {
   const name = customer.nameHi || customer.name;
   const balanceLine =
@@ -35,6 +37,18 @@ export function buildCustomerStatementMessage(
     }
   }
 
+  const payAmount = Math.round(customer.balance);
+  if (shop?.upiId && isValidUpiId(shop.upiId) && payAmount > 0) {
+    const payUrl = buildPayPageUrl({
+      upiId: shop.upiId,
+      shopName: normalizeShopName(shop.shopName),
+      amount: payAmount,
+    });
+    if (payUrl) {
+      lines.push(`भुगतान के लिए: ${payUrl}`);
+    }
+  }
+
   lines.push('धन्यवाद');
   return lines.join('\n');
 }
@@ -42,7 +56,8 @@ export function buildCustomerStatementMessage(
 export function buildWhatsAppStatementUrl(
   customer: Customer,
   entries: LedgerEntry[],
+  shop?: Partial<ShopDetails>,
 ): string {
-  const message = buildCustomerStatementMessage(customer, entries);
+  const message = buildCustomerStatementMessage(customer, entries, shop);
   return `https://wa.me/?text=${encodeURIComponent(message)}`;
 }

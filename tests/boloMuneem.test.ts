@@ -24,6 +24,16 @@ import {
   shouldShowBackupReminder,
   validateAndParseBackup,
 } from '../src/utils/backupRestore.ts';
+import {
+  buildPayPageUrl,
+  buildUpiUri,
+  isValidUpiId,
+} from '../src/utils/upiLink.ts';
+import {
+  clearShopDetails,
+  loadShopDetails,
+  saveShopDetails,
+} from '../src/utils/shopDetails.ts';
 
 function freshState(): EngineState {
   const seed = createSeedData();
@@ -1400,4 +1410,211 @@ test('Backup reminder banner triggers only when entries exist and last backup is
     ),
     true,
   );
+});
+
+
+test('UPI ID validation, buildUpiUri encoding, and buildPayPageUrl generation', () => {
+  // Valid UPI IDs
+  assert.equal(isValidUpiId('ramesh@upi'), true);
+  assert.equal(isValidUpiId('sharma.kirana_01-shop@okicici'), true);
+  assert.equal(isValidUpiId('9876543210@ybl'), true);
+
+  // Invalid UPI IDs: missing @, spaces, symbols, digits/too-short/too-long after @, empty
+  assert.equal(isValidUpiId(''), false);
+  assert.equal(isValidUpiId('rameshupi'), false);
+  assert.equal(isValidUpiId('ramesh @upi'), false);
+  assert.equal(isValidUpiId(' ramesh@upi'), false);
+  assert.equal(isValidUpiId('ramesh@upi '), false);
+  assert.equal(isValidUpiId('ramesh$1@upi'), false);
+  assert.equal(isValidUpiId('ramesh@upi1'), false);
+  assert.equal(isValidUpiId('ramesh@u'), false);
+  assert.equal(isValidUpiId(`ramesh@${'a'.repeat(65)}`), false);
+  assert.equal(isValidUpiId('@upi'), false);
+  assert.equal(isValidUpiId('ramesh@'), false);
+
+  // buildUpiUri encodes Hindi shop name & special characters and formats 2 decimals
+  const uri = buildUpiUri({
+    upiId: 'gupta.store@okaxis',
+    shopName: 'गुप्ता किराना & स्टोर्स',
+    amount: 850,
+  });
+  assert.equal(
+    uri,
+    `upi://pay?pa=${encodeURIComponent('gupta.store@okaxis')}&pn=${encodeURIComponent('गुप्ता किराना & स्टोर्स')}&am=850.00&cu=INR&tn=Khata%20hisaab`,
+  );
+
+  // Empty shopName defaults to Dukaan
+  const defaultUri = buildUpiUri({
+    upiId: 'a@upi',
+    shopName: '   ',
+    amount: 100,
+  });
+  assert.ok(defaultUri?.includes('&pn=Dukaan&am=100.00&'));
+
+  // Invalid ID or invalid amount returns null
+  assert.equal(buildUpiUri({ upiId: 'bad', shopName: 'Dukaan', amount: 100 }), null);
+  assert.equal(buildUpiUri({ upiId: 'a@upi', shopName: 'Dukaan', amount: 0 }), null);
+  assert.equal(buildUpiUri({ upiId: 'a@upi', shopName: 'Dukaan', amount: -50 }), null);
+  assert.equal(buildUpiUri({ upiId: 'a@upi', shopName: 'Dukaan', amount: 12.5 }), null);
+  assert.equal(buildUpiUri({ upiId: 'a@upi', shopName: 'Dukaan', amount: 200001 }), null);
+
+  // buildPayPageUrl uses default Vercel URL and supports custom baseUrl
+  const payUrlDefault = buildPayPageUrl({
+    upiId: 'gupta@upi',
+    shopName: 'शर्मा स्टोर',
+    amount: 800,
+  });
+  assert.equal(
+    payUrlDefault,
+    `https://bolo-muneem.vercel.app/pay.html?pa=${encodeURIComponent('gupta@upi')}&pn=${encodeURIComponent('शर्मा स्टोर')}&am=800.00`,
+  );
+
+  const payUrlCustom = buildPayPageUrl({
+    baseUrl: 'https://shop.example.com/',
+    upiId: 'gupta@upi',
+    shopName: 'Gupta Kirana',
+    amount: 450,
+  });
+  assert.equal(
+    payUrlCustom,
+    'https://shop.example.com/pay.html?pa=gupta%40upi&pn=Gupta%20Kirana&am=450.00',
+  );
+  assert.equal(buildPayPageUrl({ upiId: 'bad id', shopName: 'Dukaan', amount: 100 }), null);
+});
+
+test('WhatsApp reminder & statement include pay link only when UPI ID is valid and balance > 0', () => {
+  const { customers, entries } = freshState();
+  const sharma = customers.find((c) => c.id === 'cust-sharma')!; // balance 800
+
+  // 1. With valid UPI ID & custom shopName and balance > 0 -> includes pay link
+  const remUrlWithUpi = buildWhatsAppReminderUrl(sharma, 'Gupta Kirana', 'gupta@upi');
+  const remMsgWithUpi = decodeURIComponent(remUrlWithUpi.replace('https://wa.me/?text=', ''));
+  const expectedLink = buildPayPageUrl({
+    upiId: 'gupta@upi',
+    shopName: 'Gupta Kirana',
+    amount: 800,
+  })!;
+  assert.equal(
+    remMsgWithUpi,
+    `Namaste, aapka Gupta Kirana mein 800 rupaye baaki hai. Jab suvidha ho, de dijiye. Dhanyavaad.\nभुगतान के लिए: ${expectedLink}`,
+  );
+
+  const stmtWithUpi = buildCustomerStatementMessage(sharma, entries, {
+    shopName: 'Gupta Kirana',
+    upiId: 'gupta@upi',
+  });
+  assert.ok(stmtWithUpi.includes(`भुगतान के लिए: ${expectedLink}\nधन्यवाद`));
+  const stmtUrlWithUpi = buildWhatsAppStatementUrl(sharma, entries, {
+    shopName: 'Gupta Kirana',
+    upiId: 'gupta@upi',
+  });
+  assert.equal(decodeURIComponent(stmtUrlWithUpi.replace('https://wa.me/?text=', '')), stmtWithUpi);
+
+  // 2. Without UPI ID -> exact same message as before
+  const remWithoutUpi = decodeURIComponent(
+    buildWhatsAppReminderUrl(sharma, 'Dukaan').replace('https://wa.me/?text=', ''),
+  );
+  assert.equal(
+    remWithoutUpi,
+    'Namaste, aapka Dukaan mein 800 rupaye baaki hai. Jab suvidha ho, de dijiye. Dhanyavaad.',
+  );
+  const stmtWithoutUpi = buildCustomerStatementMessage(sharma, entries);
+  assert.equal(
+    buildCustomerStatementMessage(sharma, entries, { shopName: 'Gupta Kirana', upiId: '' }),
+    stmtWithoutUpi,
+  );
+  assert.ok(!stmtWithoutUpi.includes('भुगतान के लिए:'));
+
+  // 3. Balance 0 or advance (< 0) with UPI ID -> no pay link added
+  const zeroCust = { ...sharma, balance: 0 };
+  const advCust = { ...sharma, balance: -250 };
+  assert.equal(
+    buildCustomerStatementMessage(zeroCust, entries, { shopName: 'Gupta Kirana', upiId: 'gupta@upi' }),
+    buildCustomerStatementMessage(zeroCust, entries),
+  );
+  assert.equal(
+    buildCustomerStatementMessage(advCust, entries, { shopName: 'Gupta Kirana', upiId: 'gupta@upi' }),
+    buildCustomerStatementMessage(advCust, entries),
+  );
+  const remZero = decodeURIComponent(
+    buildWhatsAppReminderUrl(zeroCust, 'Gupta Kirana', 'gupta@upi').replace(
+      'https://wa.me/?text=',
+      '',
+    ),
+  );
+  assert.ok(!remZero.includes('भुगतान के लिए:'));
+});
+
+test('Shop details persistence and backup/restore with and without optional shop field', () => {
+  const store = new Map<string, string>();
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    },
+  };
+
+  try {
+    // Reject invalid UPI ID without overwriting saved shop
+    const saved = saveShopDetails({ shopName: 'वर्मा जनरल स्टोर', upiId: 'verma@upi' });
+    assert.equal(saved.ok, true);
+    const badSave = saveShopDetails({ shopName: 'Other', upiId: 'bad id@123' });
+    assert.equal(badSave.ok, false);
+    assert.deepEqual(loadShopDetails(), { shopName: 'वर्मा जनरल स्टोर', upiId: 'verma@upi' });
+
+    const { customers, entries } = createSeedData();
+
+    // 1. Backup WITHOUT "shop" must still restore and leave existing shop details unchanged
+    const payloadWithoutShop = createBackupPayload(customers, entries);
+    assert.equal(payloadWithoutShop.shop, undefined);
+    const parsedWithoutShop = validateAndParseBackup(JSON.stringify(payloadWithoutShop));
+    assert.equal(parsedWithoutShop.ok, true);
+    if (!parsedWithoutShop.ok) return;
+    assert.equal(parsedWithoutShop.shop, undefined);
+
+    applyRestoredBackup(
+      parsedWithoutShop.customers,
+      parsedWithoutShop.entries,
+      parsedWithoutShop.shop,
+    );
+    assert.deepEqual(loadShopDetails(), { shopName: 'वर्मा जनरल स्टोर', upiId: 'verma@upi' });
+
+    // 2. Backup WITH invalid "shop" is rejected
+    const badShopBackup = JSON.stringify({
+      ...payloadWithoutShop,
+      shop: { shopName: 'Valid', upiId: 'invalid@123' },
+    });
+    assert.equal(validateAndParseBackup(badShopBackup).ok, false);
+
+    // 3. Backup WITH valid "shop" restores the new shop details
+    const payloadWithShop = createBackupPayload(customers, entries, new Date(), {
+      shopName: 'Sharma Supermart',
+      upiId: 'sharma@okaxis',
+    });
+    const parsedWithShop = validateAndParseBackup(JSON.stringify(payloadWithShop));
+    assert.equal(parsedWithShop.ok, true);
+    if (!parsedWithShop.ok) return;
+    assert.deepEqual(parsedWithShop.shop, {
+      shopName: 'Sharma Supermart',
+      upiId: 'sharma@okaxis',
+    });
+
+    applyRestoredBackup(parsedWithShop.customers, parsedWithShop.entries, parsedWithShop.shop);
+    assert.deepEqual(loadShopDetails(), {
+      shopName: 'Sharma Supermart',
+      upiId: 'sharma@okaxis',
+    });
+
+    // Clear removes shop details
+    clearShopDetails();
+    assert.deepEqual(loadShopDetails(), { shopName: '', upiId: '' });
+  } finally {
+    (globalThis as { window?: unknown }).window = prevWindow;
+  }
 });

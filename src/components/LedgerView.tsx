@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BackupReminderBanner, BackupToolsSection } from './BackupTools';
+import { ShopDetailsCard } from './ShopDetailsCard';
 import {
   ArrowLeft,
   Check,
@@ -12,7 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { Customer, LedgerEntry } from '../types';
+import { Customer, LedgerEntry, ShopDetails } from '../types';
 import {
   buildWhatsAppReminderUrl,
   getCustomerHistory,
@@ -20,6 +21,7 @@ import {
   validateEntryAmounts,
 } from '../services/ledgerStore';
 import { formatEntryDate } from '../utils/dateFormat';
+import { loadShopDetails, subscribeShopDetails } from '../utils/shopDetails';
 import { buildWhatsAppStatementUrl } from '../utils/statementShare';
 
 function formatRupees(n: number): string {
@@ -37,7 +39,7 @@ interface LedgerViewProps {
     paidAmount: number,
   ) => { ok: boolean; errorHi?: string; errorRoman?: string };
   onDeleteEntry: (entryId: string) => void;
-  onRestoreData: (customers: Customer[], entries: LedgerEntry[]) => void;
+  onRestoreData: (customers: Customer[], entries: LedgerEntry[], shop?: ShopDetails) => void;
 }
 
 type SheetStep = 'overview' | 'edit' | 'delete_confirm';
@@ -53,6 +55,13 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 }) => {
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [shopDetails, setShopDetails] = useState<ShopDetails>(() => loadShopDetails());
+
+  useEffect(() => {
+    return subscribeShopDetails(setShopDetails);
+  }, []);
+
+  const effectiveShopName = shopDetails.shopName || 'Dukaan';
 
   // Entry edit / delete bottom sheet state
   const [activeEntry, setActiveEntry] = useState<LedgerEntry | null>(null);
@@ -214,7 +223,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         <div className="customer-share-actions">
           {selectedCustomer.balance > 0 && (
             <a
-              href={buildWhatsAppReminderUrl(selectedCustomer, 'Dukaan')}
+              href={buildWhatsAppReminderUrl(selectedCustomer, effectiveShopName, shopDetails.upiId)}
               target="_blank"
               rel="noopener noreferrer"
               className="remind-btn customer-share-btn"
@@ -227,7 +236,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
             </a>
           )}
           <a
-            href={buildWhatsAppStatementUrl(selectedCustomer, entries)}
+            href={buildWhatsAppStatementUrl(selectedCustomer, entries, shopDetails)}
             target="_blank"
             rel="noopener noreferrer"
             className="statement-btn customer-share-btn"
@@ -714,6 +723,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         </div>
       )}
 
+      <ShopDetailsCard />
+
       <div
         style={{
           display: 'flex',
@@ -808,7 +819,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               {cust.balance > 0 && (
                 <div className="ledger-card-footer">
                   <a
-                    href={buildWhatsAppReminderUrl(cust, 'Dukaan')}
+                    href={buildWhatsAppReminderUrl(cust, effectiveShopName, shopDetails.upiId)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="remind-btn"

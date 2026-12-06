@@ -1,9 +1,10 @@
-import type { Customer, LedgerEntry } from '../types';
+import type { Customer, LedgerEntry, ShopDetails } from '../types';
 import {
   recalculateCustomerFromEntries,
   saveLedger,
   validateEntryAmounts,
 } from '../services/ledgerStore';
+import { saveShopDetails, validateShopDetails } from './shopDetails';
 
 export const BACKUP_FORMAT = 'bolo-muneem-backup';
 export const BACKUP_VERSION = 1;
@@ -17,6 +18,7 @@ export interface BackupPayload {
   exportedAt: string;
   customers: Customer[];
   entries: LedgerEntry[];
+  shop?: ShopDetails;
 }
 
 export interface BackupPreview {
@@ -31,6 +33,7 @@ export type ParseBackupResult =
       preview: BackupPreview;
       customers: Customer[];
       entries: LedgerEntry[];
+      shop?: ShopDetails;
     }
   | {
       ok: false;
@@ -77,14 +80,22 @@ export function createBackupPayload(
   customers: Customer[],
   entries: LedgerEntry[],
   now: Date = new Date(),
+  shop?: ShopDetails,
 ): BackupPayload {
-  return {
+  const payload: BackupPayload = {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
     exportedAt: now.toISOString(),
     customers: customers.map((c) => ({ ...c })),
     entries: entries.map((e) => ({ ...e })),
   };
+  if (shop !== undefined) {
+    payload.shop = {
+      shopName: shop.shopName,
+      upiId: shop.upiId,
+    };
+  }
+  return payload;
 }
 
 export function getLastBackupAt(): string | null {
@@ -359,6 +370,19 @@ export function validateAndParseBackup(
     cleanEntries.push(entry);
   }
 
+  let restoredShop: ShopDetails | undefined;
+  if (parsed.shop !== undefined) {
+    const shopValidation = validateShopDetails(parsed.shop);
+    if (!shopValidation.ok) {
+      return {
+        ok: false,
+        errorHi: shopValidation.errorHi,
+        errorRoman: shopValidation.errorRoman,
+      };
+    }
+    restoredShop = shopValidation.shop;
+  }
+
   const recalculatedCustomers = cleanCustomers.map((c) =>
     recalculateCustomerFromEntries(c, cleanEntries),
   );
@@ -372,20 +396,26 @@ export function validateAndParseBackup(
     },
     customers: recalculatedCustomers,
     entries: cleanEntries,
+    ...(restoredShop !== undefined ? { shop: restoredShop } : {}),
   };
 }
 
 export function applyRestoredBackup(
   customers: Customer[],
   entries: LedgerEntry[],
-): { customers: Customer[]; entries: LedgerEntry[] } {
+  shop?: ShopDetails,
+): { customers: Customer[]; entries: LedgerEntry[]; shop?: ShopDetails } {
   const recalculatedCustomers = customers.map((c) =>
     recalculateCustomerFromEntries(c, entries),
   );
   saveLedger(recalculatedCustomers, entries);
+  if (shop !== undefined) {
+    saveShopDetails(shop);
+  }
   return {
     customers: recalculatedCustomers,
     entries,
+    ...(shop !== undefined ? { shop } : {}),
   };
 }
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Download, FileSpreadsheet, Upload } from 'lucide-react';
-import type { Customer, LedgerEntry } from '../types';
+import type { Customer, LedgerEntry, ShopDetails } from '../types';
+import { loadShopDetails } from '../utils/shopDetails';
 import {
   BackupPreview,
   MAX_BACKUP_FILE_BYTES,
@@ -32,7 +33,8 @@ export function triggerJsonBackupDownload(
   entries: LedgerEntry[],
 ): void {
   const now = new Date();
-  const payload = createBackupPayload(customers, entries, now);
+  const shop = loadShopDetails();
+  const payload = createBackupPayload(customers, entries, now, shop);
   downloadBlobFile(
     getBackupFilename(now),
     JSON.stringify(payload, null, 2),
@@ -98,7 +100,7 @@ export const BackupReminderBanner: React.FC<BackupReminderBannerProps> = ({
 interface BackupToolsSectionProps {
   customers: Customer[];
   entries: LedgerEntry[];
-  onRestoreData: (customers: Customer[], entries: LedgerEntry[]) => void;
+  onRestoreData: (customers: Customer[], entries: LedgerEntry[], shop?: ShopDetails) => void;
 }
 
 export const BackupToolsSection: React.FC<BackupToolsSectionProps> = ({
@@ -112,6 +114,7 @@ export const BackupToolsSection: React.FC<BackupToolsSectionProps> = ({
     preview: BackupPreview;
     customers: Customer[];
     entries: LedgerEntry[];
+    shop?: ShopDetails;
   } | null>(null);
 
   const handleDownloadBackup = () => {
@@ -161,6 +164,7 @@ export const BackupToolsSection: React.FC<BackupToolsSectionProps> = ({
         preview: parsed.preview,
         customers: parsed.customers,
         entries: parsed.entries,
+        shop: parsed.shop,
       });
     } catch {
       setRestoreError({
@@ -172,7 +176,7 @@ export const BackupToolsSection: React.FC<BackupToolsSectionProps> = ({
 
   const handleConfirmRestore = () => {
     if (!pendingRestore) return;
-    onRestoreData(pendingRestore.customers, pendingRestore.entries);
+    onRestoreData(pendingRestore.customers, pendingRestore.entries, pendingRestore.shop);
     setPendingRestore(null);
     setRestoreError(null);
   };

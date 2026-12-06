@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BookOpen, MessageSquare, Volume2, VolumeX } from 'lucide-react';
-import { ChatActionButton, ChatMessage, Customer, LedgerEntry, NluResult } from './types';
+import { ChatActionButton, ChatMessage, Customer, LedgerEntry, NluResult, ShopDetails } from './types';
 import {
   createSeedData,
   deleteLedgerEntry,
@@ -285,8 +285,8 @@ export const App: React.FC = () => {
   }, []);
 
   const handleRestoreData = useCallback(
-    (restoredCustomers: Customer[], restoredEntries: LedgerEntry[]) => {
-      const applied = applyRestoredBackup(restoredCustomers, restoredEntries);
+    (restoredCustomers: Customer[], restoredEntries: LedgerEntry[], restoredShop?: ShopDetails) => {
+      const applied = applyRestoredBackup(restoredCustomers, restoredEntries, restoredShop);
       setEngineState({
         customers: applied.customers,
         entries: applied.entries,

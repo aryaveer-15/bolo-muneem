@@ -34,6 +34,11 @@ export interface Customer {
   createdAt: string;
 }
 
+export interface ShopDetails {
+  shopName: string;
+  upiId: string;
+}
+
 export interface LedgerEntry {
   id: string;
   customerId: string;
