@@ -1,7 +1,12 @@
 import { Customer, LedgerEntry, ShopDetails } from '../types';
 import { formatEntryDate } from './dateFormat';
 import { loadShopDetails } from './shopDetails';
-import { buildPayPageUrl, isValidUpiId, normalizeShopName } from './upiLink';
+import {
+  buildPayPageUrl,
+  isValidUpiId,
+  MAX_SHOP_NAME_LENGTH,
+  normalizeShopName,
+} from './upiLink';
 
 export type WhatsAppShareKind = 'reminder' | 'statement';
 
@@ -9,10 +14,46 @@ function formatRupees(n: number): string {
   return Math.round(n).toLocaleString('en-IN');
 }
 
-function buildReminderBaseMessage(customer: Customer, shopName?: string): string {
-  const cleanShop = normalizeShopName(shopName);
+function buildPayLinkForCustomer(
+  customer: Customer,
+  shop: Partial<ShopDetails>,
+): string | null {
+  const payAmount = Math.round(customer.balance);
+  if (shop.upiId && isValidUpiId(shop.upiId) && payAmount > 0) {
+    return buildPayPageUrl({
+      upiId: shop.upiId,
+      shopName: normalizeShopName(shop.shopName),
+      amount: payAmount,
+    });
+  }
+  return null;
+}
+
+function buildReminderMessage(
+  customer: Customer,
+  shop: Partial<ShopDetails>,
+): string {
+  const customerName = customer.nameHi || customer.name;
   const amount = Math.round(customer.balance);
-  return `Namaste, aapka ${cleanShop} mein ${amount} rupaye baaki hai. Jab suvidha ho, de dijiye. Dhanyavaad.`;
+  const savedShopName =
+    typeof shop.shopName === 'string'
+      ? shop.shopName.trim().slice(0, MAX_SHOP_NAME_LENGTH)
+      : '';
+
+  const line1 = `नमस्ते ${customerName},`;
+  const line2 = savedShopName
+    ? `${savedShopName} में आपका ₹${amount} बाकी है। जब सुविधा हो, कृपया चुका दीजिए।`
+    : `आपका ₹${amount} बाकी है। जब सुविधा हो, कृपया चुका दीजिए।`;
+
+  const lines = [line1, line2];
+
+  const payUrl = buildPayLinkForCustomer(customer, shop);
+  if (payUrl) {
+    lines.push(`भुगतान के लिए: ${payUrl}`);
+  }
+
+  lines.push('धन्यवाद 🙏');
+  return lines.join('\n');
 }
 
 function buildStatementBaseMessage(customer: Customer, entries: LedgerEntry[]): string {
@@ -51,18 +92,8 @@ export function appendPayLinkLine(
   customer: Customer,
   shop: Partial<ShopDetails>,
 ): string {
-  const payAmount = Math.round(customer.balance);
-  if (shop.upiId && isValidUpiId(shop.upiId) && payAmount > 0) {
-    const payUrl = buildPayPageUrl({
-      upiId: shop.upiId,
-      shopName: normalizeShopName(shop.shopName),
-      amount: payAmount,
-    });
-    if (payUrl) {
-      return `${baseMessage}\nभुगतान के लिए: ${payUrl}`;
-    }
-  }
-  return baseMessage;
+  const payUrl = buildPayLinkForCustomer(customer, shop);
+  return payUrl ? `${baseMessage}\nभुगतान के लिए: ${payUrl}` : baseMessage;
 }
 
 /**
@@ -76,10 +107,10 @@ export function buildCustomerWhatsAppMessage(
   shopOverride?: Partial<ShopDetails>,
 ): string {
   const shop = shopOverride ?? loadShopDetails();
-  const baseMessage =
-    kind === 'reminder'
-      ? buildReminderBaseMessage(customer, shop.shopName)
-      : buildStatementBaseMessage(customer, entries);
+  if (kind === 'reminder') {
+    return buildReminderMessage(customer, shop);
+  }
+  const baseMessage = buildStatementBaseMessage(customer, entries);
   return appendPayLinkLine(baseMessage, customer, shop);
 }
 
