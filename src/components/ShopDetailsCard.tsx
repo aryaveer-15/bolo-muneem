@@ -119,9 +119,11 @@ export const ShopDetailsCard: React.FC = () => {
             className="action-btn confirm"
             style={{ flex: 1, minHeight: 48 }}
           >
-            <div className="btn-bilingual">
-              <strong>सहेजें</strong>
-              <span>Save</span>
+            <div style={{ textAlign: 'center' }}>
+              <div style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1.25 }}>सहेजें</div>
+              <div style={{ fontSize: 11, fontWeight: 500, opacity: 0.9, lineHeight: 1.25 }}>
+                Save
+              </div>
             </div>
           </button>
           <button
@@ -130,10 +132,14 @@ export const ShopDetailsCard: React.FC = () => {
             style={{ flex: 1, minHeight: 48 }}
             onClick={handleClear}
           >
-            <Trash2 size={16} />
-            <div className="btn-bilingual">
-              <strong>साफ़ करें</strong>
-              <span>Clear</span>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+              <Trash2 size={16} style={{ flexShrink: 0 }} />
+              <div style={{ textAlign: 'left' }}>
+                <div style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1.25 }}>साफ़ करें</div>
+                <div style={{ fontSize: 11, fontWeight: 500, opacity: 0.85, lineHeight: 1.25 }}>
+                  Clear
+                </div>
+              </div>
             </div>
           </button>
         </div>
