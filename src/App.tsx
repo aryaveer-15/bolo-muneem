@@ -35,7 +35,6 @@ import { ChatView } from './components/ChatView';
 import { LedgerView } from './components/LedgerView';
 import { applyRestoredBackup } from './utils/backupRestore';
 import { FallbackPicker } from './components/FallbackPicker';
-import { resolveBestVoiceAlternative } from './utils/voiceAlternatives';
 
 function createInitialMessages(): ChatMessage[] {
   return [
@@ -150,14 +149,11 @@ export const App: React.FC = () => {
   );
 
   const processTranscript = useCallback(
-    async (
-      transcript: string,
-      isVoice: boolean,
-      speechConfidence = 0.92,
-      alternatives?: string[],
-    ) => {
+    async (transcript: string, isVoice: boolean, speechConfidence = 0.92) => {
       const trimmed = transcript.trim();
-      if (!trimmed && (!alternatives || alternatives.length === 0)) return;
+      if (!trimmed) return;
+
+      appendUserBubble(trimmed, isVoice);
 
       const ledgerNow = getLedgerSnapshot();
       const flowNow = chatFlowRef.current;
@@ -167,23 +163,11 @@ export const App: React.FC = () => {
         pending: flowNow.pending,
         failureCount: flowNow.failureCount,
       };
+      const nlu = await parseUtteranceWithLLM(trimmed, engineInput.customers, {
+        hasPendingConfirmation: Boolean(engineInput.pending),
+        speechConfidence,
+      });
 
-      const parseFn = (textCandidate: string) =>
-        parseUtteranceWithLLM(textCandidate, engineInput.customers, {
-          hasPendingConfirmation: Boolean(engineInput.pending),
-          speechConfidence,
-        });
-
-      const resolved =
-        alternatives && alternatives.length > 0
-          ? await resolveBestVoiceAlternative(alternatives, trimmed, parseFn)
-          : { transcript: trimmed, nlu: await parseFn(trimmed) };
-
-      if (!resolved) return;
-
-      appendUserBubble(resolved.transcript, isVoice);
-
-      const nlu = resolved.nlu;
       const hadPending = Boolean(engineInput.pending);
       const isPendingResponse =
         hadPending &&
@@ -221,12 +205,7 @@ export const App: React.FC = () => {
         return;
       }
       setNoiseWarning(false);
-      void processTranscript(
-        payload.transcript,
-        true,
-        payload.confidence,
-        payload.alternatives,
-      );
+      void processTranscript(payload.transcript, true, payload.confidence);
     },
     [processTranscript],
   );
@@ -237,7 +216,7 @@ export const App: React.FC = () => {
   }, []);
 
   const handleVoiceError = useCallback(
-    (msgHi: string, msgRoman: string, errorCode?: string) => {
+    (msgHi: string, msgRoman: string) => {
       const botMsg: ChatMessage = {
         id: `err-${Date.now()}`,
         sender: 'bot',
@@ -245,7 +224,6 @@ export const App: React.FC = () => {
         textRoman: msgRoman,
         timestamp: new Date().toISOString(),
         speakText: msgHi,
-        errorCode,
       };
       setMessages((prev) => [...prev, botMsg]);
       speakHindi(msgHi);
@@ -253,13 +231,7 @@ export const App: React.FC = () => {
     [],
   );
 
-  const {
-    supported: voiceSupported,
-    isListening,
-    interimText,
-    audioLevel,
-    toggleListening,
-  } = useVoiceInput({
+  const { isListening, interimText, audioLevel, toggleListening } = useVoiceInput({
     onResult: handleVoiceResult,
     onNoiseWarning: handleNoiseWarning,
     onError: handleVoiceError,
@@ -435,7 +407,6 @@ export const App: React.FC = () => {
       {activeTab === 'chat' ? (
         <ChatView
           messages={messages}
-          voiceSupported={voiceSupported}
           isListening={isListening}
           interimText={interimText}
           audioLevel={audioLevel}
