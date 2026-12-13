@@ -202,6 +202,11 @@ const PAYMENT_KEYWORDS = [
   'de kar',
   'de diya',
   'de diye',
+  'de gaye',
+  'de gaya',
+  'de gayi',
+  'de ke gaye',
+  'dekar gaye',
   'wapas',
   'vapas',
   'jama',
@@ -219,12 +224,49 @@ const PAYMENT_KEYWORDS = [
   'दे कर',
   'दे दिए',
   'दे दिया',
+  'दे गए',
+  'दे गया',
+  'दे गई',
+  'दे के गए',
+  'देके गए',
+  'देकर गए',
   'वापस',
   'जमा',
   'मिले',
   'मिला',
   'पेमेंट',
 ];
+
+const MISHEARD_PAYMENT_PHRASES = [
+  'देखे गए',
+  'देखे गये',
+  'दिखे गए',
+  'दिखेगा',
+  'देखेंगे',
+  'dekhe gaye',
+  'dekhe gye',
+  'dikhe gaye',
+  'dikhega',
+  'dekhenge',
+];
+
+function isSettlementUtterance(lower: string): boolean {
+  if (
+    /(?:chukta|चुकता|chuka\s+di(?:ya|ye)|चुका\s+दि(?:या|ये)|full\s+payment|फुल\s+पेमेंट)/i.test(
+      lower,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /(?:hisaab|hisab|हिसाब)\s*(?:barabar|saaf|saf|clear|बराबर|साफ़|साफ|क्लियर)/i.test(lower)
+  ) {
+    return true;
+  }
+  return /(?:poora|pura|poore|pure|sara|saara|saare|sare|sab|पूरा|पूरे|सारा|सारे|सब)\s+(?:hisaab|hisab|paisa|paise|udhaar|udhar|baaki|baki|हिसाब|पैसा|पैसे|उधार|बाकी)?\s*(?:de\s*di(?:ya|ye)|di(?:ya|ye)|de\s*gaye|kar\s*di(?:ya|ye)|kiya|chuka|chukta|दे\s*दि(?:या|ये)|दि(?:या|ये)|दे\s*गए|कर\s*दि(?:या|ये)|किया)/i.test(
+    lower,
+  );
+}
 
 const LEADING_FILLERS = new Set([
   'aaj',
@@ -339,6 +381,59 @@ const STOP_NAME_TOKENS = new Set([
   'दिखाओ',
   'लिखो',
   'करो',
+  'gaye',
+  'gaya',
+  'gayi',
+  'de',
+  'kiya',
+  'deke',
+  'dekhe',
+  'dikhe',
+  'dikhega',
+  'dekhenge',
+  'poora',
+  'pura',
+  'poore',
+  'pure',
+  'sara',
+  'saara',
+  'saare',
+  'sare',
+  'sab',
+  'chukta',
+  'chuka',
+  'barabar',
+  'saaf',
+  'saf',
+  'clear',
+  'full',
+  'paisa',
+  'paise',
+  'गए',
+  'गये',
+  'गया',
+  'गयी',
+  'दे',
+  'किया',
+  'देके',
+  'देखे',
+  'दिखे',
+  'दिखेगा',
+  'देखेंगे',
+  'पूरा',
+  'पूरे',
+  'सारा',
+  'सारे',
+  'सब',
+  'चुकता',
+  'चुका',
+  'बराबर',
+  'साफ़',
+  'साफ',
+  'क्लियर',
+  'फुल',
+  'पैसा',
+  'पैसे',
   ...GOODS_KEYWORDS,
   ...PAYMENT_KEYWORDS,
 ]);
@@ -371,7 +466,8 @@ function splitCompoundUtterance(text: string): { first: string; second: string |
     includesAny(secondLower, DUES_KEYWORDS) ||
     includesAny(secondLower, LIMIT_KEYWORDS) ||
     includesAny(secondLower, HISTORY_KEYWORDS) ||
-    includesAny(secondLower, UNDO_KEYWORDS);
+    includesAny(secondLower, UNDO_KEYWORDS) ||
+    isSettlementUtterance(secondLower);
 
   // e.g. "Sharma ji ne 150 ka saaman liya aur 50 diye" -> NOT compound (no new customer, not distinct query)
   if (!secondHasPostpositionName && !secondIsDistinctQuery) {
@@ -451,7 +547,7 @@ function classifyNumberSlot(
   const before = lower.slice(Math.max(0, start - 24), start);
 
   const looksPaid =
-    /(?:^|[\s,])(?:rupaye|rupees|rs|रुपये|रुपए)?\s*(?:diye|diya|dekar|de\s*kar|wapas|vapas|jama|paid|gave|दिए|दिया|देकर|दे\s*कर|वापस|जमा)(?=$|\s|[.,!?।])/i.test(
+    /(?:^|[\s,])(?:rupaye|rupees|rs|रुपये|रुपए)?\s*(?:diye|diya|dekar|de\s*kar|de\s*gaye|de\s*gaya|de\s*gayi|de\s*ke\s*gaye|dekar\s*gaye|wapas|vapas|jama|paid|gave|दिए|दिया|देकर|दे\s*कर|दे\s*गए|दे\s*गया|दे\s*गई|दे\s*के\s*गए|देके\s*गए|देकर\s*गए|वापस|जमा)(?=$|\s|[.,!?।])/i.test(
       after,
     ) || /(?:paid|jama|जमा)\s*$/i.test(before);
 
@@ -619,9 +715,21 @@ export function parseUtteranceLocal(
   const hasDues = includesAny(lower, DUES_KEYWORDS);
   const hasLimit = includesAny(lower, LIMIT_KEYWORDS);
   const hasHistory = includesAny(lower, HISTORY_KEYWORDS);
+  const hasSettle = isSettlementUtterance(lower);
   const hasBalance = includesAny(lower, BALANCE_KEYWORDS);
   const hasGoods = includesAny(lower, GOODS_KEYWORDS);
   const hasPayment = includesAny(lower, PAYMENT_KEYWORDS);
+  const hasMisheardPayment = includesAny(lower, MISHEARD_PAYMENT_PHRASES);
+  const hasOtherRecognizedVerb =
+    hasUndo ||
+    hasOverdue ||
+    hasDues ||
+    hasLimit ||
+    hasHistory ||
+    hasSettle ||
+    hasBalance ||
+    hasGoods ||
+    hasPayment;
 
   if (hasUndo) {
     intent = 'undo';
@@ -633,6 +741,8 @@ export function parseUtteranceLocal(
     intent = 'set_limit';
   } else if (hasHistory) {
     intent = 'history';
+  } else if (hasSettle) {
+    intent = numbers.length > 0 || timeTokens.length > 0 ? 'payment_received' : 'settle_balance';
   } else if (hasBalance && numbers.length === 0 && !hasPayment && !includesAny(lower, ['saaman', 'saman', 'liya', 'liye', 'lekar', 'kharida', 'likh', 'सामान', 'समान', 'लिया', 'लिए', 'लेकर', 'खरीदा', 'लिख', 'goods', 'took', 'bought'])) {
     intent = 'ask_balance';
   } else if (hasGoods) {
@@ -665,6 +775,18 @@ export function parseUtteranceLocal(
     } else {
       customer = extractCustomerCandidate(first, numbers);
     }
+  }
+
+  // Mis-heard payment phrases ("देखे गए", "दिखेगा", "देखेंगे", etc.) are treated as payment
+  // ONLY when both a customer name and an amount are present and no other recognised verb matched.
+  if (
+    hasMisheardPayment &&
+    !hasOtherRecognizedVerb &&
+    numbers.length > 0 &&
+    timeTokens.length === 0 &&
+    customer !== null
+  ) {
+    intent = 'payment_received';
   }
 
   if (intent === 'overdue_list') {
@@ -729,7 +851,7 @@ export function parseUtteranceLocal(
     };
   }
 
-  if (intent === 'ask_balance') {
+  if (intent === 'ask_balance' || intent === 'settle_balance') {
     const confidence = customer ? Math.min(0.95, speechConf) : 0.45;
     return {
       intent,
@@ -818,7 +940,7 @@ Pending confirmation active: ${Boolean(options?.hasPendingConfirmation)}.
 
 Parse the shopkeeper's Hinglish/Hindi/English transcript into JSON with fields:
 {
-  "intent": "record_entry" | "ask_balance" | "dues_list" | "overdue_list" | "history" | "payment_received" | "set_limit" | "undo" | "confirm_yes" | "confirm_no" | "unknown",
+  "intent": "record_entry" | "ask_balance" | "dues_list" | "overdue_list" | "history" | "payment_received" | "settle_balance" | "set_limit" | "undo" | "confirm_yes" | "confirm_no" | "unknown",
   "customer": string | null,
   "amount": number | null,
   "paid": number | null,

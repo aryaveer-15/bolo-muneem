@@ -5,6 +5,7 @@ export type IntentType =
   | 'overdue_list'
   | 'history'
   | 'payment_received'
+  | 'settle_balance'
   | 'set_limit'
   | 'undo'
   | 'confirm_yes'

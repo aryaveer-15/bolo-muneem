@@ -431,6 +431,74 @@ function buildConfirmationForCustomer(
     };
   }
 
+  if (nlu.intent === 'settle_balance') {
+    if (customer.balance === 0) {
+      const zeroMsg: ChatMessage = {
+        id: makeMsgId(),
+        sender: 'bot',
+        textHi: `${customer.nameHi} का कोई हिसाब बाकी नहीं है (0 रुपये)।`,
+        textRoman: `${customer.name} ka koi hisaab baaki nahi hai (0 rupaye).`,
+        timestamp: nowTimeIso(),
+        speakText: `${customer.nameHi} का कोई हिसाब बाकी नहीं है।`,
+      };
+      return {
+        nextState: { ...state, failureCount: 0, pending: null },
+        botMessages: [zeroMsg],
+        autoSpeakText: zeroMsg.speakText ?? null,
+        openFallbackPicker: false,
+      };
+    }
+
+    if (customer.balance < 0) {
+      const adv = Math.abs(customer.balance);
+      const advMsg: ChatMessage = {
+        id: makeMsgId(),
+        sender: 'bot',
+        textHi: `${customer.nameHi} के पहले से ₹${formatRupees(adv)} एडवांस जमा हैं।`,
+        textRoman: `${customer.name} ke pehle se ₹${adv} advance jama hain.`,
+        timestamp: nowTimeIso(),
+        speakText: `${customer.nameHi} के पहले से ${formatRupees(adv)} रुपये एडवांस जमा हैं।`,
+      };
+      return {
+        nextState: { ...state, failureCount: 0, pending: null },
+        botMessages: [advMsg],
+        autoSpeakText: advMsg.speakText ?? null,
+        openFallbackPicker: false,
+      };
+    }
+
+    const fullAmount = customer.balance;
+    const settleMsg: ChatMessage = {
+      id: makeMsgId(),
+      sender: 'bot',
+      textHi: `${customer.nameHi} ने पूरा हिसाब चुकता किया: ₹${formatRupees(
+        fullAmount,
+      )} दिए, 0 बाकी। सही है?`,
+      textRoman: `${customer.name} ne poora hisaab chukta kiya: ₹${fullAmount} diye, 0 baaki. Sahi hai?`,
+      timestamp: nowTimeIso(),
+      actions: buildYesNoActions('confirm_pending'),
+    };
+    settleMsg.speakText = settleMsg.textHi;
+
+    return {
+      nextState: {
+        ...state,
+        failureCount: 0,
+        pending: {
+          kind: 'confirm_payment',
+          customerId: customer.id,
+          customerName: customer.name,
+          customerNameHi: customer.nameHi,
+          paidAmount: fullAmount,
+          secondPart,
+        },
+      },
+      botMessages: [settleMsg],
+      autoSpeakText: settleMsg.textHi,
+      openFallbackPicker: false,
+    };
+  }
+
   if (nlu.intent === 'set_limit') {
     if (nlu.amount === null || nlu.amount <= 0 || (nlu.timeAmountCandidates !== null && nlu.timeAmountCandidates !== undefined)) {
       return buildPickAmountPrompt(
@@ -894,7 +962,8 @@ export function processNluResult(nlu: NluResult, state: EngineState): EngineOutp
   if (
     nlu.intent === 'ask_balance' ||
     nlu.intent === 'history' ||
-    nlu.intent === 'set_limit'
+    nlu.intent === 'set_limit' ||
+    nlu.intent === 'settle_balance'
   ) {
     const notFoundMsg: ChatMessage = {
       id: makeMsgId(),
