@@ -84,17 +84,13 @@ export const BackupReminderBanner: React.FC<BackupReminderBannerProps> = ({
       <button
         type="button"
         className="backup-reminder-btn"
-        style={{ minHeight: 48, minWidth: 0 }}
+        style={{ minHeight: 48 }}
         onClick={() => triggerJsonBackupDownload(customers, entries)}
       >
-        <Download size={18} style={{ flexShrink: 0 }} />
-        <div style={{ minWidth: 0, textAlign: 'left' }}>
-          <div style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1.25 }}>
-            बैकअप डाउनलोड करें
-          </div>
-          <div style={{ fontSize: 11, fontWeight: 500, opacity: 0.85, lineHeight: 1.25 }}>
-            Download backup
-          </div>
+        <Download size={18} />
+        <div className="btn-bilingual">
+          <strong>बैकअप डाउनलोड करें</strong>
+          <span>Download backup</span>
         </div>
       </button>
     </div>
@@ -203,51 +199,39 @@ export const BackupToolsSection: React.FC<BackupToolsSectionProps> = ({
         <button
           type="button"
           className="ledger-tool-btn backup"
-          style={{ minHeight: 48, minWidth: 0 }}
+          style={{ minHeight: 48 }}
           onClick={handleDownloadBackup}
         >
-          <Download size={18} style={{ flexShrink: 0 }} />
-          <div style={{ minWidth: 0, textAlign: 'left' }}>
-            <div style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1.25 }}>
-              बैकअप डाउनलोड करें
-            </div>
-            <div style={{ fontSize: 11, fontWeight: 500, opacity: 0.85, lineHeight: 1.25 }}>
-              Download backup
-            </div>
+          <Download size={18} />
+          <div className="btn-bilingual">
+            <strong>बैकअप डाउनलोड करें</strong>
+            <span>Download backup</span>
           </div>
         </button>
 
         <button
           type="button"
           className="ledger-tool-btn restore"
-          style={{ minHeight: 48, minWidth: 0 }}
+          style={{ minHeight: 48 }}
           onClick={handleOpenFilePicker}
         >
-          <Upload size={18} style={{ flexShrink: 0 }} />
-          <div style={{ minWidth: 0, textAlign: 'left' }}>
-            <div style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1.25 }}>
-              बैकअप से वापस लाएँ
-            </div>
-            <div style={{ fontSize: 11, fontWeight: 500, opacity: 0.85, lineHeight: 1.25 }}>
-              Restore from backup
-            </div>
+          <Upload size={18} />
+          <div className="btn-bilingual">
+            <strong>बैकअप से वापस लाएँ</strong>
+            <span>Restore from backup</span>
           </div>
         </button>
 
         <button
           type="button"
           className="ledger-tool-btn csv"
-          style={{ minHeight: 48, minWidth: 0 }}
+          style={{ minHeight: 48 }}
           onClick={handleExportCsv}
         >
-          <FileSpreadsheet size={18} style={{ flexShrink: 0 }} />
-          <div style={{ minWidth: 0, textAlign: 'left' }}>
-            <div style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1.25 }}>
-              हिसाब CSV
-            </div>
-            <div style={{ fontSize: 11, fontWeight: 500, opacity: 0.85, lineHeight: 1.25 }}>
-              Export CSV
-            </div>
+          <FileSpreadsheet size={18} />
+          <div className="btn-bilingual">
+            <strong>हिसाब CSV</strong>
+            <span>Export CSV</span>
           </div>
         </button>
       </div>
