@@ -187,31 +187,42 @@ export function createSeedData(): { customers: Customer[]; entries: LedgerEntry[
   return { customers, entries };
 }
 
-export interface LedgerSnapshot {
-  customers: Customer[];
-  entries: LedgerEntry[];
-}
-
-const ledgerListeners = new Set<() => void>();
-let cachedSnapshot: LedgerSnapshot | null = null;
-let lastStorageRef: Storage | null | undefined = undefined;
-let storageListenerAttached = false;
-
-function getCurrentStorageRef(): Storage | null {
+function hasLocalStorage(): boolean {
   try {
-    return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined'
-      ? window.localStorage
-      : null;
+    return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
   } catch {
-    return null;
+    return false;
   }
 }
 
-function hasLocalStorage(): boolean {
-  return getCurrentStorageRef() !== null;
+export function loadLedger(): { customers: Customer[]; entries: LedgerEntry[] } {
+  if (!hasLocalStorage()) {
+    return createSeedData();
+  }
+  try {
+    const rawCust = window.localStorage.getItem(CUSTOMERS_KEY);
+    const rawEnt = window.localStorage.getItem(ENTRIES_KEY);
+    if (rawCust === null || rawEnt === null) {
+      const seed = createSeedData();
+      saveLedger(seed.customers, seed.entries);
+      return seed;
+    }
+    const customers = JSON.parse(rawCust) as Customer[];
+    const entries = JSON.parse(rawEnt) as LedgerEntry[];
+    if (!Array.isArray(customers) || !Array.isArray(entries)) {
+      const seed = createSeedData();
+      saveLedger(seed.customers, seed.entries);
+      return seed;
+    }
+    return { customers, entries };
+  } catch {
+    const seed = createSeedData();
+    saveLedger(seed.customers, seed.entries);
+    return seed;
+  }
 }
 
-function writeLedgerToStorage(customers: Customer[], entries: LedgerEntry[]): void {
+export function saveLedger(customers: Customer[], entries: LedgerEntry[]): void {
   if (!hasLocalStorage()) return;
   try {
     window.localStorage.setItem(CUSTOMERS_KEY, JSON.stringify(customers));
@@ -219,131 +230,6 @@ function writeLedgerToStorage(customers: Customer[], entries: LedgerEntry[]): vo
   } catch {
     // Ignore storage quota errors in restricted mode
   }
-}
-
-function notifyLedgerListeners(): void {
-  for (const listener of ledgerListeners) {
-    listener();
-  }
-}
-
-function handleWindowStorageEvent(event: StorageEvent): void {
-  if (
-    event.key === null ||
-    event.key === CUSTOMERS_KEY ||
-    event.key === ENTRIES_KEY
-  ) {
-    refreshLedgerFromStorage();
-  }
-}
-
-function syncStorageEventSubscription(): void {
-  if (typeof window === 'undefined') return;
-  if (
-    ledgerListeners.size > 0 &&
-    !storageListenerAttached &&
-    typeof window.addEventListener === 'function'
-  ) {
-    window.addEventListener('storage', handleWindowStorageEvent);
-    storageListenerAttached = true;
-  } else if (
-    ledgerListeners.size === 0 &&
-    storageListenerAttached &&
-    typeof window.removeEventListener === 'function'
-  ) {
-    window.removeEventListener('storage', handleWindowStorageEvent);
-    storageListenerAttached = false;
-  }
-}
-
-export function loadLedger(): LedgerSnapshot {
-  const currentStorage = getCurrentStorageRef();
-  lastStorageRef = currentStorage;
-
-  if (!currentStorage) {
-    const seed = createSeedData();
-    cachedSnapshot = seed;
-    return seed;
-  }
-  try {
-    const rawCust = currentStorage.getItem(CUSTOMERS_KEY);
-    const rawEnt = currentStorage.getItem(ENTRIES_KEY);
-    if (rawCust === null || rawEnt === null) {
-      const seed = createSeedData();
-      writeLedgerToStorage(seed.customers, seed.entries);
-      cachedSnapshot = seed;
-      return seed;
-    }
-    const customers = JSON.parse(rawCust) as Customer[];
-    const entries = JSON.parse(rawEnt) as LedgerEntry[];
-    if (!Array.isArray(customers) || !Array.isArray(entries)) {
-      const seed = createSeedData();
-      writeLedgerToStorage(seed.customers, seed.entries);
-      cachedSnapshot = seed;
-      return seed;
-    }
-    const loaded: LedgerSnapshot = { customers, entries };
-    cachedSnapshot = loaded;
-    return loaded;
-  } catch {
-    const seed = createSeedData();
-    writeLedgerToStorage(seed.customers, seed.entries);
-    cachedSnapshot = seed;
-    return seed;
-  }
-}
-
-export function getLedgerSnapshot(): LedgerSnapshot {
-  const currentStorage = getCurrentStorageRef();
-  if (cachedSnapshot === null || lastStorageRef !== currentStorage) {
-    return loadLedger();
-  }
-  return cachedSnapshot;
-}
-
-export function subscribeLedger(listener: () => void): () => void {
-  ledgerListeners.add(listener);
-  syncStorageEventSubscription();
-  return () => {
-    ledgerListeners.delete(listener);
-    syncStorageEventSubscription();
-  };
-}
-
-export function refreshLedgerFromStorage(): LedgerSnapshot {
-  const loaded = loadLedger();
-  notifyLedgerListeners();
-  return loaded;
-}
-
-export function saveLedger(customers: Customer[], entries: LedgerEntry[]): void {
-  cachedSnapshot = { customers, entries };
-  lastStorageRef = getCurrentStorageRef();
-  writeLedgerToStorage(customers, entries);
-  notifyLedgerListeners();
-}
-
-export function loadSampleDataInStore(): LedgerSnapshot {
-  const seed = createSeedData();
-  saveLedger(seed.customers, seed.entries);
-  return getLedgerSnapshot();
-}
-
-export function clearLedgerInStore(): LedgerSnapshot {
-  saveLedger([], []);
-  return getLedgerSnapshot();
-}
-
-export function getLedgerSummary(
-  customers: Customer[],
-  entries: LedgerEntry[],
-  now = new Date(),
-): { totalOutstanding: number; overdueCount: number } {
-  const totalOutstanding = customers.reduce((sum, c) => sum + Math.max(0, c.balance), 0);
-  const overdueCount = customers.filter(
-    (c) => c.balance > 0 && getOverdueDaysForCustomer(c, entries, now) > 30,
-  ).length;
-  return { totalOutstanding, overdueCount };
 }
 
 export function createCustomerRecord(
@@ -711,18 +597,4 @@ export function deleteLedgerEntry(
     entries: nextEntries,
     removed: target,
   };
-}
-
-
-export function editStoreEntry(
-  entryId: string,
-  amounts: { goodsAmount: number; paidAmount: number },
-) {
-  const { customers, entries } = getLedgerSnapshot();
-  return editLedgerEntry(customers, entries, entryId, amounts);
-}
-
-export function deleteStoreEntry(entryId: string) {
-  const { customers, entries } = getLedgerSnapshot();
-  return deleteLedgerEntry(customers, entries, entryId);
 }

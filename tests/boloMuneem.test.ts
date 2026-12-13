@@ -364,20 +364,14 @@ test('Unrecognized request shows 3 example chips', () => {
 
 import {
   buildWhatsAppReminderUrl,
-  clearLedgerInStore,
   deleteLedgerEntry,
-  deleteStoreEntry,
   editLedgerEntry,
-  getLedgerSnapshot,
-  getLedgerSummary,
+  setCustomerLimit,
+  validateEntryAmounts,
   getOverdueCustomers,
   getOverdueDaysForCustomer,
   loadLedger,
-  loadSampleDataInStore,
   saveLedger,
-  setCustomerLimit,
-  subscribeLedger,
-  validateEntryAmounts,
 } from '../src/services/ledgerStore.ts';
 
 test('Unknown customer on balance/history/limit says unknown and does not guess', () => {
@@ -1736,120 +1730,6 @@ test('Shared button helper buildCustomerWhatsAppUrl reads fresh shop details wit
       'Namaste, aapka Dukaan mein 800 rupaye baaki hai. Jab suvidha ho, de dijiye. Dhanyavaad.',
     );
   } finally {
-    (globalThis as { window?: unknown }).window = prevWindow;
-  }
-});
-
-
-test('Single-source ledger store: delete entry, sample->clear->sample, delete last entry, restore->delete, and storage event keep header & list synced', () => {
-  const store = new Map<string, string>();
-  const storageListeners = new Map<string, Set<(ev: { key: string | null }) => void>>();
-  const prevWindow = (globalThis as { window?: unknown }).window;
-  (globalThis as { window?: unknown }).window = {
-    localStorage: {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        store.set(k, v);
-      },
-      removeItem: (k: string) => {
-        store.delete(k);
-      },
-    },
-    addEventListener: (type: string, fn: (ev: { key: string | null }) => void) => {
-      if (!storageListeners.has(type)) storageListeners.set(type, new Set());
-      storageListeners.get(type)!.add(fn);
-    },
-    removeEventListener: (type: string, fn: (ev: { key: string | null }) => void) => {
-      storageListeners.get(type)?.delete(fn);
-    },
-  };
-
-  let unsubscribe = () => {};
-  try {
-    let notifyCount = 0;
-    let latestSnap = getLedgerSnapshot();
-    unsubscribe = subscribeLedger(() => {
-      notifyCount += 1;
-      latestSnap = getLedgerSnapshot();
-    });
-
-    const sumPositiveList = (customers: typeof latestSnap.customers) =>
-      customers.reduce((acc, c) => acc + Math.max(0, c.balance), 0);
-
-    // 1. Delete one entry and verify header total and customer list agree synchronously
-    assert.equal(getLedgerSummary(latestSnap.customers, latestSnap.entries).totalOutstanding, 5320);
-    const delRes = deleteStoreEntry('ent-verma-1'); // Verma ji -500 (1450 -> 950)
-    assert.equal(delRes.ok, true);
-    assert.equal(notifyCount, 1);
-    const summaryAfterDel = getLedgerSummary(latestSnap.customers, latestSnap.entries);
-    assert.equal(summaryAfterDel.totalOutstanding, 4820);
-    assert.equal(sumPositiveList(latestSnap.customers), summaryAfterDel.totalOutstanding);
-    assert.equal(latestSnap.customers.find((c) => c.id === 'cust-verma')?.balance, 950);
-
-    // 2. Sample data -> Clear data -> Sample data again
-    loadSampleDataInStore();
-    assert.equal(latestSnap.customers.length, 5);
-    assert.equal(latestSnap.entries.length, 11);
-    assert.equal(getLedgerSummary(latestSnap.customers, latestSnap.entries).totalOutstanding, 5320);
-
-    clearLedgerInStore();
-    assert.equal(latestSnap.customers.length, 0);
-    assert.equal(latestSnap.entries.length, 0);
-    const clearedSummary = getLedgerSummary(latestSnap.customers, latestSnap.entries);
-    assert.equal(clearedSummary.totalOutstanding, 0);
-    assert.equal(clearedSummary.overdueCount, 0);
-    assert.equal(sumPositiveList(latestSnap.customers), 0);
-
-    loadSampleDataInStore();
-    const reseededSummary = getLedgerSummary(latestSnap.customers, latestSnap.entries);
-    assert.equal(latestSnap.customers.length, 5);
-    assert.equal(latestSnap.entries.length, 11);
-    assert.equal(reseededSummary.totalOutstanding, 5320);
-    assert.equal(sumPositiveList(latestSnap.customers), 5320);
-
-    // 3. Delete the last (only) entry of a customer (Sunita Devi: ent-sunita-1, 350)
-    const delLastRes = deleteStoreEntry('ent-sunita-1');
-    assert.equal(delLastRes.ok, true);
-    const sunitaAfter = latestSnap.customers.find((c) => c.id === 'cust-sunita')!;
-    assert.equal(sunitaAfter.balance, 0);
-    assert.equal(
-      latestSnap.entries.filter((e) => e.customerId === 'cust-sunita').length,
-      0,
-    );
-    const afterSunitaSummary = getLedgerSummary(latestSnap.customers, latestSnap.entries);
-    assert.equal(afterSunitaSummary.totalOutstanding, 5320 - 350);
-    assert.equal(sumPositiveList(latestSnap.customers), afterSunitaSummary.totalOutstanding);
-
-    // 4. Restore backup, then delete an entry right away
-    const seed = createSeedData();
-    const payload = createBackupPayload(seed.customers, seed.entries);
-    const parsed = validateAndParseBackup(JSON.stringify(payload));
-    assert.equal(parsed.ok, true);
-    if (!parsed.ok) return;
-
-    applyRestoredBackup(parsed.customers, parsed.entries);
-    assert.equal(getLedgerSummary(latestSnap.customers, latestSnap.entries).totalOutstanding, 5320);
-
-    const delAfterRestore = deleteStoreEntry('ent-ramesh-1'); // Ramesh ji -620
-    assert.equal(delAfterRestore.ok, true);
-    const afterRestoreDelSummary = getLedgerSummary(latestSnap.customers, latestSnap.entries);
-    assert.equal(afterRestoreDelSummary.totalOutstanding, 5320 - 620);
-    assert.equal(sumPositiveList(latestSnap.customers), 5320 - 620);
-    assert.equal(loadLedger().customers.find((c) => c.id === 'cust-ramesh')?.balance, 0);
-
-    // 5. External storage event (another tab writes storage) updates subscribers synchronously
-    const countBeforeStorage = notifyCount;
-    store.set('bolo_muneem_customers_v1', '[]');
-    store.set('bolo_muneem_entries_v1', '[]');
-    for (const listener of storageListeners.get('storage') ?? []) {
-      listener({ key: 'bolo_muneem_customers_v1' });
-    }
-    assert.equal(notifyCount, countBeforeStorage + 1);
-    assert.equal(latestSnap.customers.length, 0);
-    assert.equal(latestSnap.entries.length, 0);
-    assert.equal(getLedgerSummary(latestSnap.customers, latestSnap.entries).totalOutstanding, 0);
-  } finally {
-    unsubscribe();
     (globalThis as { window?: unknown }).window = prevWindow;
   }
 });

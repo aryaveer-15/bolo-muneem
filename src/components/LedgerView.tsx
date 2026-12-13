@@ -16,11 +16,9 @@ import {
 import { Customer, LedgerEntry, ShopDetails } from '../types';
 import {
   getCustomerHistory,
-  getLedgerSummary,
   getOverdueDaysForCustomer,
   validateEntryAmounts,
 } from '../services/ledgerStore';
-import { useLedgerStore } from '../hooks/useLedgerStore';
 import { formatEntryDate } from '../utils/dateFormat';
 import { subscribeShopDetails } from '../utils/shopDetails';
 import { buildCustomerWhatsAppUrl, WhatsAppShareKind } from '../utils/whatsappShare';
@@ -30,6 +28,8 @@ function formatRupees(n: number): string {
 }
 
 interface LedgerViewProps {
+  customers: Customer[];
+  entries: LedgerEntry[];
   onLoadSampleData: () => void;
   onClearData: () => void;
   onEditEntry: (
@@ -44,13 +44,14 @@ interface LedgerViewProps {
 type SheetStep = 'overview' | 'edit' | 'delete_confirm';
 
 export const LedgerView: React.FC<LedgerViewProps> = ({
+  customers,
+  entries,
   onLoadSampleData,
   onClearData,
   onEditEntry,
   onDeleteEntry,
   onRestoreData,
 }) => {
-  const { customers, entries } = useLedgerStore();
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [, setShopRevision] = useState(0);
@@ -70,7 +71,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   };
 
   // Entry edit / delete bottom sheet state
-  const [activeEntryId, setActiveEntryId] = useState<string | null>(null);
+  const [activeEntry, setActiveEntry] = useState<LedgerEntry | null>(null);
   const [sheetStep, setSheetStep] = useState<SheetStep>('overview');
   const [goodsInput, setGoodsInput] = useState<string>('0');
   const [paidInput, setPaidInput] = useState<string>('0');
@@ -79,29 +80,13 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   const [editSuccessVisible, setEditSuccessVisible] = useState(false);
 
   const selectedCustomer = customers.find((c) => c.id === selectedCustomerId) ?? null;
-  const activeEntry = activeEntryId ? entries.find((e) => e.id === activeEntryId) ?? null : null;
-  const { totalOutstanding, overdueCount } = getLedgerSummary(customers, entries);
-
-  useEffect(() => {
-    if (selectedCustomerId !== null && !selectedCustomer) {
-      setSelectedCustomerId(null);
-      setActiveEntryId(null);
-      setSheetStep('overview');
-      setEditError(null);
-      setEditSuccessVisible(false);
-    }
-  }, [selectedCustomerId, selectedCustomer]);
-
-  useEffect(() => {
-    if (activeEntryId !== null && !activeEntry) {
-      setActiveEntryId(null);
-      setSheetStep('overview');
-      setEditError(null);
-    }
-  }, [activeEntryId, activeEntry]);
+  const totalOutstanding = customers.reduce((sum, c) => sum + Math.max(0, c.balance), 0);
+  const overdueCount = customers.filter(
+    (c) => c.balance > 0 && getOverdueDaysForCustomer(c, entries) > 30,
+  ).length;
 
   const openEntrySheet = (entry: LedgerEntry) => {
-    setActiveEntryId(entry.id);
+    setActiveEntry(entry);
     setSheetStep('overview');
     setGoodsInput(String(entry.goodsAmount));
     setPaidInput(String(entry.paidAmount));
@@ -110,7 +95,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   };
 
   const closeEntrySheet = () => {
-    setActiveEntryId(null);
+    setActiveEntry(null);
     setSheetStep('overview');
     setEditError(null);
   };
@@ -677,12 +662,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
       <BackupToolsSection
         customers={customers}
         entries={entries}
-        onRestoreData={(restoredCustomers, restoredEntries, restoredShop) => {
-          setConfirmClear(false);
-          setSelectedCustomerId(null);
-          setActiveEntryId(null);
-          onRestoreData(restoredCustomers, restoredEntries, restoredShop);
-        }}
+        onRestoreData={onRestoreData}
       />
 
       <div className="ledger-tools-row">
@@ -772,7 +752,6 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 
       {sortedCustomers.length === 0 ? (
         <div
-          key="empty-ledger"
           className="ledger-card"
           style={{ cursor: 'default', flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}
         >
@@ -782,11 +761,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           </div>
         </div>
       ) : (
-        <div
-          key="customer-list"
-          style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
-        >
-          {sortedCustomers.map((cust) => {
+        sortedCustomers.map((cust) => {
           const dt = formatEntryDate(cust.lastEntryDate);
           const days = getOverdueDaysForCustomer(cust, entries);
           const isOverdue = cust.balance > 0 && days > 30;
@@ -867,8 +842,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
               )}
             </div>
           );
-        })}
-        </div>
+        })
       )}
     </div>
   );
