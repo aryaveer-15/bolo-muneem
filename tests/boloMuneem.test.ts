@@ -38,6 +38,12 @@ import {
   buildCustomerWhatsAppMessage,
   buildCustomerWhatsAppUrl,
 } from '../src/utils/whatsappShare.ts';
+import {
+  createHindiRecognition,
+  isSpeechRecognitionSupported,
+  mapSpeechErrorToMessage,
+} from '../src/services/speechService.ts';
+import { resolveBestVoiceAlternative } from '../src/utils/voiceAlternatives.ts';
 
 function freshState(): EngineState {
   const seed = createSeedData();
@@ -2077,4 +2083,74 @@ test('Part 2: settle_balance full settlement across all Roman & Devanagari phras
     processNluResult(partialNlu, freshState()).nextState,
   );
   assert.equal(partialOut.nextState.customers.find((c) => c.id === 'cust-sharma')?.balance, 600);
+});
+
+
+test('Speech recognition settings, error-code mapping, and maxAlternatives fallback resolution', async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+
+  // Unsupported environment check
+  (globalThis as { window?: unknown }).window = {};
+  assert.equal(isSpeechRecognitionSupported(), false);
+  assert.equal(createHindiRecognition(), null);
+
+  // Supported environment verifies lang, continuous=false, interimResults=true, maxAlternatives=3
+  class FakeSpeechRecognition {
+    lang = '';
+    continuous = true;
+    interimResults = false;
+    maxAlternatives = 1;
+    onresult = null;
+    onerror = null;
+    onend = null;
+    start() {}
+    stop() {}
+    abort() {}
+  }
+  (globalThis as { window?: unknown }).window = {
+    webkitSpeechRecognition: FakeSpeechRecognition,
+  };
+  try {
+    assert.equal(isSpeechRecognitionSupported(), true);
+    const rec = createHindiRecognition();
+    assert.ok(rec);
+    assert.equal(rec!.lang, 'hi-IN');
+    assert.equal(rec!.continuous, false);
+    assert.equal(rec!.interimResults, true);
+    assert.equal(rec!.maxAlternatives, 3);
+  } finally {
+    (globalThis as { window?: unknown }).window = prevWindow;
+  }
+
+  // Distinct bilingual error mapping & silent ignore for aborted
+  assert.equal(mapSpeechErrorToMessage('aborted').ignore, true);
+  assert.equal(mapSpeechErrorToMessage('no-speech').msgHi, 'सुनाई नहीं दिया, बटन दबाकर फिर बोलिए।');
+  assert.equal(mapSpeechErrorToMessage('no-speech').code, 'no-speech');
+  assert.equal(mapSpeechErrorToMessage('audio-capture').code, 'audio-capture');
+  assert.ok(mapSpeechErrorToMessage('not-allowed').msgRoman.toLowerCase().includes('permission'));
+  assert.equal(mapSpeechErrorToMessage('service-not-allowed').code, 'service-not-allowed');
+  assert.ok(mapSpeechErrorToMessage('network').msgRoman.toLowerCase().includes('typing'));
+  assert.equal(mapSpeechErrorToMessage('language-not-supported').code, 'language-not-supported');
+  assert.equal(mapSpeechErrorToMessage('custom-err').code, 'custom-err');
+
+  // Voice alternatives: tries in order and picks first understood alternative
+  const pickedSecond = await resolveBestVoiceAlternative(
+    ['कुछ समझ नहीं', 'शर्मा जी ने ढाई सौ दिए', 'वर्मा जी ने सौ दिए'],
+    'कुछ समझ नहीं',
+    async (t) => parseUtteranceLocal(t),
+  );
+  assert.ok(pickedSecond);
+  assert.equal(pickedSecond!.transcript, 'शर्मा जी ने ढाई सौ दिए');
+  assert.equal(pickedSecond!.nlu.intent, 'payment_received');
+  assert.equal(pickedSecond!.nlu.paid, 250);
+
+  // None parse cleanly -> falls back to showing primary heard transcript
+  const fallbackFirst = await resolveBestVoiceAlternative(
+    ['अरे आज बहुत गर्मी है', 'कुछ और बेकार शब्द'],
+    'अरे आज बहुत गर्मी है',
+    async (t) => parseUtteranceLocal(t),
+  );
+  assert.ok(fallbackFirst);
+  assert.equal(fallbackFirst!.transcript, 'अरे आज बहुत गर्मी है');
+  assert.equal(fallbackFirst!.nlu.intent, 'unknown');
 });

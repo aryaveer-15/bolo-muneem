@@ -90,6 +90,7 @@ export interface ChatMessage {
   isVoice?: boolean;
   isPrivateBalance?: boolean;
   speakText?: string;
+  errorCode?: string;
   actions?: ChatActionButton[];
   overdueItems?: OverdueItem[];
   historyItems?: LedgerEntry[];

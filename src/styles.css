@@ -1146,3 +1146,20 @@ body,
   border-top: 1px solid #f1f5f9;
   padding-top: 8px;
 }
+
+
+.bubble-error-code {
+  font-size: 11px;
+  color: #64748b;
+  margin-top: 4px;
+}
+
+.voice-unsupported-notice {
+  background-color: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  border-radius: 12px;
+  padding: 10px 12px;
+  text-align: center;
+  width: 100%;
+}

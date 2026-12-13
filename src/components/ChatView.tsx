@@ -71,6 +71,7 @@ const InlineAmountNumpad: React.FC<{
 
 interface ChatViewProps {
   messages: ChatMessage[];
+  voiceSupported: boolean;
   isListening: boolean;
   interimText: string;
   audioLevel: number;
@@ -83,6 +84,7 @@ interface ChatViewProps {
 
 export const ChatView: React.FC<ChatViewProps> = ({
   messages,
+  voiceSupported,
   isListening,
   interimText,
   audioLevel,
@@ -116,6 +118,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <div className="bubble-hi">{msg.textHi}</div>
               {msg.textRoman && msg.textRoman !== msg.textHi && (
                 <div className="bubble-roman">{msg.textRoman}</div>
+              )}
+
+              {msg.errorCode && (
+                <div className="bubble-error-code">कोड: {msg.errorCode}</div>
               )}
 
               {msg.isPrivateBalance && msg.speakText && (
@@ -276,34 +282,47 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </form>
 
         <div className="mic-area">
-          <div className="mic-wrapper">
-            {isListening && (
-              <div
-                className="mic-pulse-ring"
-                style={{
-                  transform: `scale(${1 + Math.min(0.65, audioLevel * 0.7)})`,
-                }}
-              />
-            )}
-            <button
-              type="button"
-              className={`mic-btn ${isListening ? 'listening' : ''}`}
-              onClick={onToggleMic}
-              aria-label={isListening ? 'रोकें / Stop' : 'बोलें / Speak'}
-            >
-              {isListening ? <Square size={30} fill="#ffffff" /> : <Mic size={34} />}
-            </button>
-          </div>
-          <div className="mic-caption">
-            <div className="mic-caption-hi">
-              {isListening ? 'रोकने के लिए दबाएँ' : 'बोलने के लिए दबाएँ'}
+          {!voiceSupported ? (
+            <div className="voice-unsupported-notice" role="status">
+              <div style={{ fontWeight: 700, fontSize: 13.5 }}>
+                इस ब्राउज़र में बोलने की सुविधा नहीं है। ऊपर लिखकर भेजें।
+              </div>
+              <div style={{ fontSize: 11.5, opacity: 0.9 }}>
+                Voice not supported in this browser — type above to use all features.
+              </div>
             </div>
-            <div className="mic-caption-roman">
-              {isListening
-                ? 'Tap to stop (auto-stops on 2s silence)'
-                : 'Tap to speak (Hinglish / Hindi)'}
-            </div>
-          </div>
+          ) : (
+            <>
+              <div className="mic-wrapper">
+                {isListening && (
+                  <div
+                    className="mic-pulse-ring"
+                    style={{
+                      transform: `scale(${1 + Math.min(0.65, audioLevel * 0.7)})`,
+                    }}
+                  />
+                )}
+                <button
+                  type="button"
+                  className={`mic-btn ${isListening ? 'listening' : ''}`}
+                  onClick={onToggleMic}
+                  aria-label={isListening ? 'रोकें / Stop' : 'बोलें / Speak'}
+                >
+                  {isListening ? <Square size={30} fill="#ffffff" /> : <Mic size={34} />}
+                </button>
+              </div>
+              <div className="mic-caption">
+                <div className="mic-caption-hi">
+                  {isListening ? 'रोकने के लिए दबाएँ' : 'बोलने के लिए दबाएँ'}
+                </div>
+                <div className="mic-caption-roman">
+                  {isListening
+                    ? 'Tap to stop (auto-stops on 2s silence)'
+                    : 'Tap to speak (Hinglish / Hindi)'}
+                </div>
+              </div>
+            </>
+          )}
         </div>
       </footer>
     </>

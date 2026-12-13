@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   createHindiRecognition,
   isSpeechRecognitionSupported,
+  isSpeechSynthesisSpeaking,
+  mapSpeechErrorToMessage,
   SpeechRecognitionEventLike,
   SpeechRecognitionLike,
   stopSpeaking,
@@ -9,6 +11,7 @@ import {
 
 export interface VoiceResultPayload {
   transcript: string;
+  alternatives: string[];
   confidence: number;
   heavyNoise: boolean;
 }
@@ -16,11 +19,11 @@ export interface VoiceResultPayload {
 interface UseVoiceInputOptions {
   onResult: (payload: VoiceResultPayload) => void;
   onNoiseWarning: () => void;
-  onError: (msgHi: string, msgRoman: string) => void;
+  onError: (msgHi: string, msgRoman: string, errorCode?: string) => void;
 }
 
 const SILENCE_AUTO_STOP_MS = 2000;
-const INITIAL_NO_SPEECH_STOP_MS = 5000;
+const INITIAL_NO_SPEECH_STOP_MS = 6000;
 const SPEECH_RMS_THRESHOLD = 0.035;
 const HEAVY_NOISE_RMS_THRESHOLD = 0.28;
 const HEAVY_NOISE_FRAMES_REQUIRED = 18; // ~1.2s of sustained high noise floor
@@ -36,9 +39,11 @@ export function useVoiceInput({ onResult, onNoiseWarning, onError }: UseVoiceInp
   const audioCtxRef = useRef<AudioContext | null>(null);
   const rafRef = useRef<number | null>(null);
   const silenceTimerRef = useRef<number | null>(null);
+  const stopTimeoutRef = useRef<number | null>(null);
+  const startDelayTimerRef = useRef<number | null>(null);
   const activeRef = useRef(false);
 
-  const finalTranscriptRef = useRef('');
+  const finalAlternativesRef = useRef<string[]>([]);
   const interimTranscriptRef = useRef('');
   const confidenceRef = useRef(0);
   const hasSpokenRef = useRef(false);
@@ -56,6 +61,14 @@ export function useVoiceInput({ onResult, onNoiseWarning, onError }: UseVoiceInp
       window.clearInterval(silenceTimerRef.current);
       silenceTimerRef.current = null;
     }
+    if (stopTimeoutRef.current !== null) {
+      window.clearTimeout(stopTimeoutRef.current);
+      stopTimeoutRef.current = null;
+    }
+    if (startDelayTimerRef.current !== null) {
+      window.clearTimeout(startDelayTimerRef.current);
+      startDelayTimerRef.current = null;
+    }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
@@ -67,49 +80,88 @@ export function useVoiceInput({ onResult, onNoiseWarning, onError }: UseVoiceInp
     setAudioLevel(0);
   }, []);
 
-  const finalizeAndEmit = useCallback(() => {
-    if (submittedRef.current) return;
-    submittedRef.current = true;
+  const detachRecognitionHandlers = useCallback((rec: SpeechRecognitionLike | null) => {
+    if (!rec) return;
+    rec.onresult = null;
+    rec.onerror = null;
+    rec.onend = null;
+  }, []);
+
+  const resetSessionState = useCallback(() => {
     activeRef.current = false;
     setIsListening(false);
+    setInterimText('');
+    cleanupAudio();
+    const rec = recognitionRef.current;
+    recognitionRef.current = null;
+    detachRecognitionHandlers(rec);
+  }, [cleanupAudio, detachRecognitionHandlers]);
 
-    const combined = `${finalTranscriptRef.current} ${interimTranscriptRef.current}`.trim();
+  const finalizeAndEmit = useCallback(() => {
+    if (submittedRef.current) {
+      resetSessionState();
+      return;
+    }
+    submittedRef.current = true;
+
+    const finalAlts = finalAlternativesRef.current
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const interimFallback = interimTranscriptRef.current.trim();
+    const alternatives =
+      finalAlts.length > 0 ? finalAlts : interimFallback ? [interimFallback] : [];
+    const primaryTranscript = alternatives[0] ?? '';
     const conf = confidenceRef.current > 0 ? confidenceRef.current : 0.9;
     const heavyNoise = heavyNoiseTriggeredRef.current;
 
-    setInterimText('');
-    cleanupAudio();
+    resetSessionState();
 
-    if (combined) {
+    if (primaryTranscript) {
       onResult({
-        transcript: combined,
+        transcript: primaryTranscript,
+        alternatives,
         confidence: conf,
         heavyNoise,
       });
     } else if (heavyNoise) {
       onNoiseWarning();
     } else {
-      onError(
-        'आवाज़ सुनाई नहीं दी। माइक दबाकर फिर बोलें या नीचे लिखें।',
-        'Awaaz sunai nahi di. Mic dabakar phir bolein ya neeche likhein.',
-      );
+      const details = mapSpeechErrorToMessage('no-speech');
+      onError(details.msgHi, details.msgRoman, details.code);
     }
-  }, [cleanupAudio, onError, onNoiseWarning, onResult]);
+  }, [onError, onNoiseWarning, onResult, resetSessionState]);
+
+  const abortSilently = useCallback(() => {
+    submittedRef.current = true;
+    const rec = recognitionRef.current;
+    resetSessionState();
+    try {
+      rec?.abort();
+    } catch {
+      // ignore
+    }
+  }, [resetSessionState]);
 
   const stopListening = useCallback(() => {
-    if (!activeRef.current) return;
+    if (!activeRef.current) {
+      resetSessionState();
+      return;
+    }
     try {
       recognitionRef.current?.stop();
     } catch {
       // ignore
     }
-    // Give recognition a tiny window to flush final event, then force finalize
-    window.setTimeout(() => {
+    if (stopTimeoutRef.current !== null) {
+      window.clearTimeout(stopTimeoutRef.current);
+    }
+    // Give recognition a brief window to flush final event, then force finalize
+    stopTimeoutRef.current = window.setTimeout(() => {
       if (!submittedRef.current) {
         finalizeAndEmit();
       }
-    }, 250);
-  }, [finalizeAndEmit]);
+    }, 300);
+  }, [finalizeAndEmit, resetSessionState]);
 
   const startAudioMonitor = useCallback(async () => {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
@@ -176,21 +228,29 @@ export function useVoiceInput({ onResult, onNoiseWarning, onError }: UseVoiceInp
   }, [onNoiseWarning]);
 
   const startListening = useCallback(() => {
+    // Guard against starting twice (InvalidStateError)
+    if (activeRef.current || recognitionRef.current) {
+      return;
+    }
+
+    const wasSpeaking = isSpeechSynthesisSpeaking();
     stopSpeaking();
 
     if (!supported) {
-      onError(
-        'इस ब्राउज़र में बोलने की सुविधा नहीं है। नीचे लिखकर भेजें।',
-        'Is browser mein bolne ki suvidha nahi hai. Neeche likhkar bhejein.',
-      );
+      const details = mapSpeechErrorToMessage('not-supported');
+      onError(details.msgHi, details.msgRoman, details.code);
       return;
     }
 
     const recognition = createHindiRecognition();
-    if (!recognition) return;
+    if (!recognition) {
+      const details = mapSpeechErrorToMessage('not-supported');
+      onError(details.msgHi, details.msgRoman, details.code);
+      return;
+    }
 
     recognitionRef.current = recognition;
-    finalTranscriptRef.current = '';
+    finalAlternativesRef.current = [];
     interimTranscriptRef.current = '';
     confidenceRef.current = 0;
     hasSpokenRef.current = false;
@@ -204,27 +264,47 @@ export function useVoiceInput({ onResult, onNoiseWarning, onError }: UseVoiceInp
     setIsListening(true);
 
     recognition.onresult = (event: SpeechRecognitionEventLike) => {
-      let finals = '';
+      if (!activeRef.current) return;
+
+      const maxAlts = Math.max(1, recognition.maxAlternatives || 3);
+      const finalSegmentBuffers: string[] = Array.from({ length: maxAlts }, () => '');
       let interims = '';
       let bestConf = 0;
 
       for (let i = 0; i < event.results.length; i++) {
         const res = event.results[i];
-        const alt = res[0];
-        if (!alt) continue;
+        const primary = res[0];
+        if (!primary) continue;
+
         if (res.isFinal) {
-          finals += `${alt.transcript} `;
-          if (alt.confidence > bestConf) bestConf = alt.confidence;
+          if (primary.confidence > bestConf) bestConf = primary.confidence;
+          const resAltsCount = Math.max(1, Math.min(maxAlts, res.length || 1));
+          for (let altIdx = 0; altIdx < maxAlts; altIdx++) {
+            const alt = res[altIdx < resAltsCount ? altIdx : 0];
+            if (alt?.transcript) {
+              finalSegmentBuffers[altIdx] += `${alt.transcript} `;
+            }
+          }
         } else {
-          interims += `${alt.transcript} `;
+          interims += `${primary.transcript} `;
         }
       }
 
-      finalTranscriptRef.current = finals.trim();
+      const uniqueFinalAlts: string[] = [];
+      const seen = new Set<string>();
+      for (const buf of finalSegmentBuffers) {
+        const trimmed = buf.trim();
+        if (trimmed && !seen.has(trimmed)) {
+          seen.add(trimmed);
+          uniqueFinalAlts.push(trimmed);
+        }
+      }
+
+      finalAlternativesRef.current = uniqueFinalAlts;
       interimTranscriptRef.current = interims.trim();
       if (bestConf > 0) confidenceRef.current = bestConf;
 
-      const combined = `${finalTranscriptRef.current} ${interimTranscriptRef.current}`.trim();
+      const combined = `${uniqueFinalAlts[0] ?? ''} ${interimTranscriptRef.current}`.trim();
       if (combined) {
         hasSpokenRef.current = true;
         lastActivityAtRef.current = Date.now();
@@ -232,30 +312,33 @@ export function useVoiceInput({ onResult, onNoiseWarning, onError }: UseVoiceInp
       }
     };
 
-    recognition.onerror = (event: { error: string }) => {
-      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-        activeRef.current = false;
-        submittedRef.current = true;
-        setIsListening(false);
-        cleanupAudio();
-        onError(
-          'माइक की अनुमति नहीं मिली। कृपया अनुमति दें या नीचे लिखें।',
-          'Mic ki anumati nahi mili. Kripya allow karein ya neeche likhein.',
-        );
-      } else if (event.error === 'no-speech') {
-        if (heavyNoiseTriggeredRef.current) {
-          activeRef.current = false;
-          submittedRef.current = true;
-          setIsListening(false);
-          cleanupAudio();
-          onNoiseWarning();
-        }
+    recognition.onerror = (event: { error: string; message?: string }) => {
+      submittedRef.current = true;
+      const errCode = event?.error || 'unknown';
+      const hadHeavyNoise = heavyNoiseTriggeredRef.current;
+      resetSessionState();
+
+      if (errCode === 'aborted') {
+        return;
       }
+
+      if (errCode === 'no-speech' && hadHeavyNoise) {
+        onNoiseWarning();
+        return;
+      }
+
+      const details = mapSpeechErrorToMessage(errCode);
+      if (details.ignore) {
+        return;
+      }
+      onError(details.msgHi, details.msgRoman, details.code);
     };
 
     recognition.onend = () => {
       if (activeRef.current && !submittedRef.current) {
         finalizeAndEmit();
+      } else {
+        resetSessionState();
       }
     };
 
@@ -269,47 +352,67 @@ export function useVoiceInput({ onResult, onNoiseWarning, onError }: UseVoiceInp
       }
     }, 200);
 
-    try {
-      recognition.start();
-      void startAudioMonitor();
-    } catch {
-      activeRef.current = false;
-      setIsListening(false);
-      cleanupAudio();
-      onError(
-        'माइक शुरू नहीं हो सका। फिर से दबाएँ।',
-        'Mic shuru nahi ho saka. Phir se dabayein.',
-      );
+    const beginRecognition = () => {
+      if (!activeRef.current || recognitionRef.current !== recognition) return;
+      if (isSpeechSynthesisSpeaking()) {
+        stopSpeaking();
+      }
+      try {
+        recognition.start();
+        void startAudioMonitor();
+      } catch (err) {
+        submittedRef.current = true;
+        resetSessionState();
+        const errName =
+          err instanceof Error && err.name ? err.name : 'start-failed';
+        const details = mapSpeechErrorToMessage(errName);
+        onError(details.msgHi, details.msgRoman, errName);
+      }
+    };
+
+    if (wasSpeaking) {
+      // Allow Android AudioManager a short tick to release TTS output focus before starting mic
+      startDelayTimerRef.current = window.setTimeout(beginRecognition, 90);
+    } else {
+      beginRecognition();
     }
   }, [
-    cleanupAudio,
     finalizeAndEmit,
     onError,
     onNoiseWarning,
+    resetSessionState,
     startAudioMonitor,
     stopListening,
     supported,
   ]);
 
   const toggleListening = useCallback(() => {
-    if (isListening) {
+    if (isListening || activeRef.current) {
       stopListening();
     } else {
       startListening();
     }
   }, [isListening, startListening, stopListening]);
 
+  // Stop listening cleanly when the browser tab becomes hidden
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleVisibilityChange = () => {
+      if (document.hidden && (activeRef.current || recognitionRef.current)) {
+        abortSilently();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [abortSilently]);
+
   useEffect(() => {
     return () => {
-      activeRef.current = false;
-      try {
-        recognitionRef.current?.abort();
-      } catch {
-        // ignore
-      }
-      cleanupAudio();
+      abortSilently();
     };
-  }, [cleanupAudio]);
+  }, [abortSilently]);
 
   return {
     supported,
