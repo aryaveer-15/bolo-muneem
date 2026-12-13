@@ -1,13 +1,23 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BookOpen, MessageSquare, Volume2, VolumeX } from 'lucide-react';
-import { ChatActionButton, ChatMessage, Customer, LedgerEntry, NluResult, ShopDetails } from './types';
 import {
-  createSeedData,
-  deleteLedgerEntry,
-  editLedgerEntry,
-  loadLedger,
+  ChatActionButton,
+  ChatMessage,
+  Customer,
+  LedgerEntry,
+  NluResult,
+  PendingFlow,
+  ShopDetails,
+} from './types';
+import {
+  clearLedgerInStore,
+  deleteStoreEntry,
+  editStoreEntry,
+  getLedgerSnapshot,
+  loadSampleDataInStore,
   saveLedger,
 } from './services/ledgerStore';
+import { useLedgerStore } from './hooks/useLedgerStore';
 import { parseUtteranceWithLLM } from './services/nluService';
 import {
   EngineState,
@@ -41,15 +51,11 @@ function createInitialMessages(): ChatMessage[] {
 
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'chat' | 'ledger'>('chat');
-  const [engineState, setEngineState] = useState<EngineState>(() => {
-    const initial = loadLedger();
-    return {
-      customers: initial.customers,
-      entries: initial.entries,
-      pending: null,
-      failureCount: 0,
-    };
-  });
+  const { customers } = useLedgerStore();
+  const [chatFlow, setChatFlow] = useState<{
+    pending: PendingFlow | null;
+    failureCount: number;
+  }>({ pending: null, failureCount: 0 });
   const [messages, setMessages] = useState<ChatMessage[]>(createInitialMessages);
   const [noiseWarning, setNoiseWarning] = useState(false);
   const [speechOn, setSpeechOn] = useState<boolean>(() => isSpeechSynthesisSupported());
@@ -61,14 +67,10 @@ export const App: React.FC = () => {
     bannerRoman?: string;
   }>({ open: false });
 
-  const stateRef = useRef(engineState);
-  stateRef.current = engineState;
+  const chatFlowRef = useRef(chatFlow);
+  chatFlowRef.current = chatFlow;
   const speechOnRef = useRef(speechOn);
   speechOnRef.current = speechOn;
-
-  useEffect(() => {
-    saveLedger(engineState.customers, engineState.entries);
-  }, [engineState.customers, engineState.entries]);
 
   // Pre-warm speechSynthesis voice list on browsers that load voices asynchronously
   useEffect(() => {
@@ -93,8 +95,21 @@ export const App: React.FC = () => {
     (
       output: ReturnType<typeof processNluResult>,
       consumeOldActions: false | 'consumed' | 'cancelled' = false,
+      prevLedger?: { customers: Customer[]; entries: LedgerEntry[] },
     ) => {
-      setEngineState(output.nextState);
+      if (
+        !prevLedger ||
+        output.nextState.customers !== prevLedger.customers ||
+        output.nextState.entries !== prevLedger.entries
+      ) {
+        saveLedger(output.nextState.customers, output.nextState.entries);
+      }
+      const nextFlow = {
+        pending: output.nextState.pending,
+        failureCount: output.nextState.failureCount,
+      };
+      chatFlowRef.current = nextFlow;
+      setChatFlow(nextFlow);
       if (output.botMessages.length > 0 || consumeOldActions) {
         setMessages((prev) => {
           const updated = consumeOldActions
@@ -140,26 +155,40 @@ export const App: React.FC = () => {
 
       appendUserBubble(trimmed, isVoice);
 
-      const current = stateRef.current;
-      const nlu = await parseUtteranceWithLLM(trimmed, current.customers, {
-        hasPendingConfirmation: Boolean(current.pending),
+      const ledgerNow = getLedgerSnapshot();
+      const flowNow = chatFlowRef.current;
+      const engineInput: EngineState = {
+        customers: ledgerNow.customers,
+        entries: ledgerNow.entries,
+        pending: flowNow.pending,
+        failureCount: flowNow.failureCount,
+      };
+      const nlu = await parseUtteranceWithLLM(trimmed, engineInput.customers, {
+        hasPendingConfirmation: Boolean(engineInput.pending),
         speechConfidence,
       });
 
-      const hadPending = Boolean(current.pending);
+      const hadPending = Boolean(engineInput.pending);
       const isPendingResponse =
         hadPending &&
         (nlu.intent === 'confirm_yes' ||
           nlu.intent === 'confirm_no' ||
-          current.pending?.kind === 'pick_amount');
+          engineInput.pending?.kind === 'pick_amount');
 
-      const output = processNluResult(nlu, current);
+      const latestLedger = getLedgerSnapshot();
+      const freshInput: EngineState = {
+        customers: latestLedger.customers,
+        entries: latestLedger.entries,
+        pending: chatFlowRef.current.pending,
+        failureCount: chatFlowRef.current.failureCount,
+      };
+      const output = processNluResult(nlu, freshInput);
       const consumeMode = hadPending
         ? isPendingResponse
           ? 'consumed'
           : 'cancelled'
         : false;
-      applyEngineOutput(output, consumeMode);
+      applyEngineOutput(output, consumeMode, latestLedger);
 
       if (output.queuedSecondPartToRun) {
         await processTranscript(output.queuedSecondPartToRun, false, 0.95);
@@ -226,8 +255,14 @@ export const App: React.FC = () => {
         prev.map((m) => (m.id === messageId ? { ...m, actionsConsumed: true } : m)),
       );
 
-      const output = handleAction(action.payload, stateRef.current);
-      applyEngineOutput(output, false);
+      const latestLedger = getLedgerSnapshot();
+      const output = handleAction(action.payload, {
+        customers: latestLedger.customers,
+        entries: latestLedger.entries,
+        pending: chatFlowRef.current.pending,
+        failureCount: chatFlowRef.current.failureCount,
+      });
+      applyEngineOutput(output, false, latestLedger);
 
       if (output.queuedSecondPartToRun) {
         void processTranscript(output.queuedSecondPartToRun, false, 0.96);
@@ -267,75 +302,55 @@ export const App: React.FC = () => {
         paid: mode === 'payment' ? amount : 0,
         confidence: 0.99,
       };
-      const output = processNluResult(syntheticNlu, stateRef.current);
-      applyEngineOutput(output, false);
+      const latestLedger = getLedgerSnapshot();
+      const output = processNluResult(syntheticNlu, {
+        customers: latestLedger.customers,
+        entries: latestLedger.entries,
+        pending: chatFlowRef.current.pending,
+        failureCount: chatFlowRef.current.failureCount,
+      });
+      applyEngineOutput(output, false, latestLedger);
     },
     [appendUserBubble, applyEngineOutput],
   );
 
   const handleLoadSampleData = useCallback(() => {
-    const seed = createSeedData();
-    saveLedger(seed.customers, seed.entries);
-    setEngineState({
-      customers: seed.customers,
-      entries: seed.entries,
-      pending: null,
-      failureCount: 0,
-    });
+    loadSampleDataInStore();
+    const resetFlow = { pending: null, failureCount: 0 };
+    chatFlowRef.current = resetFlow;
+    setChatFlow(resetFlow);
   }, []);
 
   const handleRestoreData = useCallback(
     (restoredCustomers: Customer[], restoredEntries: LedgerEntry[], restoredShop?: ShopDetails) => {
-      const applied = applyRestoredBackup(restoredCustomers, restoredEntries, restoredShop);
-      setEngineState({
-        customers: applied.customers,
-        entries: applied.entries,
-        pending: null,
-        failureCount: 0,
-      });
+      applyRestoredBackup(restoredCustomers, restoredEntries, restoredShop);
+      const resetFlow = { pending: null, failureCount: 0 };
+      chatFlowRef.current = resetFlow;
+      setChatFlow(resetFlow);
     },
     [],
   );
 
   const handleClearData = useCallback(() => {
-    saveLedger([], []);
-    setEngineState({
-      customers: [],
-      entries: [],
-      pending: null,
-      failureCount: 0,
-    });
+    clearLedgerInStore();
+    const resetFlow = { pending: null, failureCount: 0 };
+    chatFlowRef.current = resetFlow;
+    setChatFlow(resetFlow);
   }, []);
 
   const handleEditEntry = useCallback(
     (entryId: string, goodsAmount: number, paidAmount: number) => {
-      const current = stateRef.current;
-      const res = editLedgerEntry(current.customers, current.entries, entryId, {
-        goodsAmount,
-        paidAmount,
-      });
+      const res = editStoreEntry(entryId, { goodsAmount, paidAmount });
       if (!res.ok) {
         return { ok: false, errorHi: res.errorHi, errorRoman: res.errorRoman };
       }
-      setEngineState((prev) => ({
-        ...prev,
-        customers: res.customers,
-        entries: res.entries,
-      }));
       return { ok: true };
     },
     [],
   );
 
   const handleDeleteEntry = useCallback((entryId: string) => {
-    const current = stateRef.current;
-    const res = deleteLedgerEntry(current.customers, current.entries, entryId);
-    if (!res.ok) return;
-    setEngineState((prev) => ({
-      ...prev,
-      customers: res.customers,
-      entries: res.entries,
-    }));
+    deleteStoreEntry(entryId);
   }, []);
 
   return (
@@ -409,8 +424,6 @@ export const App: React.FC = () => {
         />
       ) : (
         <LedgerView
-          customers={engineState.customers}
-          entries={engineState.entries}
           onLoadSampleData={handleLoadSampleData}
           onClearData={handleClearData}
           onEditEntry={handleEditEntry}
@@ -421,7 +434,7 @@ export const App: React.FC = () => {
 
       {fallbackConfig.open && (
         <FallbackPicker
-          customers={engineState.customers}
+          customers={customers}
           initialCustomerId={fallbackConfig.customerId}
           initialMode={fallbackConfig.mode}
           bannerHi={fallbackConfig.bannerHi}
